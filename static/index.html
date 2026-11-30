@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QACC — Quantum Agentic Cybernetic Lab</title>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+:root{--bg:#04060f;--panel:rgba(16,22,44,.72);--line:rgba(90,140,255,.28);
+--cy:#38e6ff;--mg:#c05cff;--gr:#6dff9e;--txt:#d8e6ff;--dim:#7d8db8}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;
+  overflow:hidden;height:100vh}
+#bg3d{position:fixed;inset:0;z-index:0}
+.ui{position:relative;z-index:2;height:100vh;display:grid;grid-template-columns:270px 1fr 320px}
+.panel{background:var(--panel);backdrop-filter:blur(16px);border:1px solid var(--line);
+  margin:10px;border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.hd{padding:12px 16px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  font-size:12px;color:var(--cy);border-bottom:1px solid var(--line);
+  display:flex;justify-content:space-between;align-items:center}
+.scroll{flex:1;overflow-y:auto;padding:12px}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
+.glow{text-shadow:0 0 12px var(--cy)}
+.grad{background:linear-gradient(90deg,var(--cy),var(--mg));-webkit-background-clip:text;background-clip:text;color:transparent}
+</style>
+</head>
+<body>
+<canvas id="bg3d"></canvas>
+<div class="ui">
+  <!-- LEFT: agent rail -->
+  <div class="panel">
+    <div class="hd"><span class="glow">◆ Agents</span><span id="agentCount">10</span></div>
+    <div class="scroll" id="agentList"></div>
+  </div>
+  <!-- CENTER: chat -->
+  <div class="panel" style="margin-left:0">
+    <div class="hd"><span class="grad">QACC LAB — Hermes Console</span><span id="statusDot" style="color:var(--gr)">● LIVE</span></div>
+    <div class="scroll" id="chatLog"></div>
+    <div style="border-top:1px solid var(--line);padding:10px;display:flex;gap:8px">
+      <input id="msg" placeholder="Ask the Captain / delegate to an agent..." style="flex:1;background:#0a1128;border:1px solid var(--line);color:var(--txt);padding:12px;border-radius:10px;outline:none">
+      <button id="send" style="background:linear-gradient(90deg,var(--cy),var(--mg));border:none;color:#000;font-weight:700;padding:0 18px;border-radius:10px;cursor:pointer">SEND</button>
+      <button id="mic" title="Voice input" style="background:#0a1128;border:1px solid var(--line);color:var(--cy);padding:0 14px;border-radius:10px;cursor:pointer">🎙</button>
+    </div>
+  </div>
+  <!-- RIGHT: tabs -->
+  <div class="panel">
+    <div class="hd" style="gap:6px;flex-wrap:wrap">
+      <button data-tab="sub" class="tb active">🔑</button>
+      <button data-tab="plugins" class="tb">🧩</button>
+      <button data-tab="charts" class="tb">📈</button>
+      <button data-tab="tor" class="tb">🪙</button>
+      <button data-tab="server" class="tb">🖥</button>
+      <button data-tab="audio" class="tb">🎧</button>
+    </div>
+    <div class="scroll" id="tabBody"></div>
+  </div>
+</div>
+<style>
+.tb{background:#0a1128;border:1px solid var(--line);color:var(--cy);border-radius:8px;padding:4px 8px;cursor:pointer;font-size:13px}
+.tb.active{background:linear-gradient(90deg,var(--cy),var(--mg));color:#000;font-weight:700}
+.msg{padding:10px 12px;border-radius:12px;margin:8px 0;border:1px solid var(--line)}
+.msg.user{background:#0d1b3a;margin-left:30px}
+.msg.ai{background:#120b2e;margin-right:30px;border-color:var(--mg)}
+.msg .who{font-size:10px;letter-spacing:.1em;color:var(--dim);margin-bottom:4px;text-transform:uppercase}
+.agent{padding:10px;border-radius:10px;margin:6px 0;border:1px solid var(--line);cursor:pointer;display:flex;align-items:center;gap:10px;transition:.2s}
+.agent:hover{background:#0d1b3a;border-color:var(--cy)}
+.agent.sel{background:#0d1b3a;border-color:var(--gr);box-shadow:0 0 14px rgba(109,255,158,.25)}
+.avatar{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;color:#000}
+.plugin{padding:10px;border-radius:10px;margin:8px 0;border:1px solid var(--line)}
+.plugin h4{color:var(--cy);margin-bottom:4px}
+.btn{background:linear-gradient(90deg,var(--cy),var(--mg));border:none;color:#000;font-weight:700;padding:8px 12px;border-radius:8px;cursor:pointer;margin:4px 0;width:100%}
+.inp{width:100%;background:#0a1128;border:1px solid var(--line);color:var(--txt);padding:8px;border-radius:8px;margin:4px 0;outline:none}
+.card{background:#0a1128;border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0}
+.stat{display:flex;justify-content:space-between;padding:4px 0;font-size:13px}
+</style>
+<script>
+// ===== State =====
+let token=localStorage.getItem('qacc_token')||'';
+let agent='hermes';
+const AGENTS=['metis','hypatia','euclid','archimedes','eratosthenes','argus','hephaestus','homer','hermes','sentinel'];
+const AV_COLORS=['#38e6ff','#c05cff','#6dff9e','#ffb347','#ff6b9d','#7cfc00','#ff4500','#ffd700','#00ffff','#ff1493'];
+let charts={};
+async function api(path,opts={}){
+  const r=await fetch(path,{headers:{'Content-Type':'application/json','X-Session-Token':token,...(opts.headers||{})},...opts});
+  const d=await r.json().catch(()=>({}));
+  if(r.status===401){boot();throw new Error('unauthorized')}
+  return d;
+}
+function post(path,body){return api(path,{method:'POST',body:JSON.stringify(body)})}
+
+// ===== Auth =====
+function boot(){
+  document.getElementById('chatLog').innerHTML='';
+  if(token){renderApp();return}
+  const b=document.getElementById('tabBody');
+  b.innerHTML=`
+  <div class="card"><h3 class="grad">Access QACC Lab</h3>
+  <p style="font-size:12px;color:var(--dim);margin:6px 0">Private quantum agentic lab. Subscribe with TOR coin or redeem a promo.</p>
+  <input class="inp" id="u" placeholder="username">
+  <input class="inp" id="p" type="password" placeholder="password">
+  <input class="inp" id="promo" placeholder="promo code (7UP / ANON)">
+  <button class="btn" onclick="register()">ENTER</button></div>
+  <div class="card"><b style="color:var(--cy)">💡 Free access:</b><br><span style="font-size:12px;color:var(--dim)">use promo <b style="color:var(--gr)">ANON</b> for unlimited free access</span></div>`;
+}
+async function register(){
+  const u=document.getElementById('u').value.trim();
+  const p=document.getElementById('p').value.trim();
+  const promo=document.getElementById('promo').value.trim();
+  if(!u||!p){alert('username + password required');return}
+  const d=await post('/api/auth/register',{username:u,password:p,promo});
+  if(d.token){token=d.token;localStorage.setItem('qacc_token',token);renderApp()}
+  else alert(JSON.stringify(d));
+}
+function renderApp(){
+  renderAgents();
+  loadTab('sub');
+  addMsg('ai','Captain','Welcome to QACC Lab, '+ (token?'.':'') +' — 55 tools, 10 agents, quantum + crypto compute.');
+  setInterval(refreshTor,30000);refreshTor();
+}
+// ===== Agents =====
+function renderAgents(){
+  const el=document.getElementById('agentList');
+  el.innerHTML=AGENTS.map((a,i)=>`<div class="agent ${a===agent?'sel':''}" onclick="pick('${a}')">
+    <div class="avatar" style="background:${AV_COLORS[i]}">${a[0].toUpperCase()}</div>
+    <div><div style="font-weight:700">${a}</div><div style="font-size:10px;color:var(--dim)">hermes-${i+1}</div></div>
+  </div>`).join('');
+}
+function pick(a){agent=a;renderAgents();addMsg('ai','Captain','Agent switched to '+a);}
+// ===== Chat =====
+function addMsg(role,who,txt){
+  const log=document.getElementById('chatLog');
+  const d=document.createElement('div');
+  d.className='msg '+role;
+  d.innerHTML=`<div class="who">${who}</div><div style="white-space:pre-wrap;font-size:13px">${String(txt)}</div>`;
+  log.appendChild(d);log.scrollTop=log.scrollHeight;
+}
+document.getElementById('send').onclick=send;
+document.getElementById('msg').onkeydown=e=>{if(e.key==='Enter')send()};
+async function send(){
+  const m=document.getElementById('msg').value.trim();
+  if(!m)return;
+  document.getElementById('msg').value='';
+  addMsg('user','YOU',m);
+  const d=await post('/api/chat',{message:m,agent});
+  addMsg('ai',d.agent||agent,JSON.stringify(d.response,null,1));
+}
+
+// ===== Tabs =====
+document.querySelectorAll('.tb').forEach(b=>b.onclick=()=>loadTab(b.dataset.tab));
+async function loadTab(t){
+  document.querySelectorAll('.tb').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
+  const b=document.getElementById('tabBody');
+  if(!token){boot();return}
+  if(t==='sub'){const s=await api('/api/subscription');b.innerHTML=subHTML(s)}
+  if(t==='tor'){b.innerHTML=torHTML();refreshTor()}
+  if(t==='plugins'){const p=await api('/api/plugins');b.innerHTML=pluginsHTML(p.plugins)}
+  if(t==='charts'){b.innerHTML=chartsHTML();setTimeout(initCharts,50)}
+  if(t==='server'){b.innerHTML=serverHTML();}
+  if(t==='audio'){b.innerHTML=audioHTML()}
+}
+function subHTML(s){return `<div class="card">
+ <h3 class="grad">Subscription</h3>
+ <div class="stat"><span>Price USD</span><b>$${s.price_usd}</b></div>
+ <div class="stat"><span>Price TOR</span><b>${s.price_tor} TOR</b></div>
+ <div class="stat"><span>TOR/USD</span><b>$${s.tor_price_usd}</b></div>
+ <div style="margin:10px 0;font-size:11px;color:var(--dim)">Send exactly ${s.price_tor} TOR to:</div>
+ <div style="background:#0a1128;padding:8px;border-radius:8px;font-size:11px;word-break:break-all;border:1px solid var(--line)">${s.wallet}</div>
+ <img src="${s.wallet_qr}" style="width:100%;border-radius:10px;margin:8px 0" onerror="this.style.display='none'">
+ <div style="font-size:11px;color:var(--dim)">Onion: <a href="${s.onion}" style="color:var(--cy)">${s.onion}</a></div>
+ <button class="btn" onclick="applyPromo()">Redeem promo code</button></div>`}
+async function applyPromo(){const c=prompt('Promo code (7UP / ANON):');if(c){const d=await post('/api/auth/promo',{promo:c});alert(d.message||JSON.stringify(d))}}
+let torData=null;
+async function refreshTor(){try{const d=await api('/api/tor/price');if(d&&d.data){torData=d.data;const el=document.getElementById('torPrice');if(el)el.innerHTML=torHTML()}}catch(e){}}
+function torHTML(){const t=torData;return `<div class="card"><h3 class="grad">TOR Coin</h3>
+ <div id="torPrice">${t?`<div class="stat"><span>Price</span><b>$${t.price_usd}</b></div>
+ <div class="stat"><span>24h</span><b>${t.change_24h??'—'}%</b></div>
+ <div class="stat"><span>Market cap</span><b>$${t.market_cap??'—'}</b></div>
+ <div class="stat"><span>Supply</span><b>${t.supply??'—'}</b></div>`:'<div style="color:var(--dim)">loading…</div>'}</div>
+ <div class="card"><b style="color:var(--cy)">Wallet links</b><br>
+ <a style="color:var(--gr)" href="https://www.torblockchain.fun" target="_blank">TOR Blockchain</a> ·
+ <a style="color:var(--gr)" href="https://www.torwallet.fun" target="_blank">TOR Wallet</a> ·
+ <a style="color:var(--gr)" href="https://www.torcoin.fun" target="_blank">TOR Coin</a></div></div>`}
+function pluginsHTML(list){return `<div style="font-size:12px;color:var(--dim);margin-bottom:8px">${list.length} plugin(s)</div>`+list.map(p=>`
+ <div class="plugin"><h4>${p.name}</h4><div style="font-size:11px;color:var(--dim)">${p.description}</div>
+ <div class="stat"><span>downloads</span><b>${p.downloads||0}</b></div>
+ <div class="stat"><span>creator earned</span><b>${p.tor_earned||0} TOR</b></div>
+ <button class="btn" onclick="install('${p.id}')">Install (creator +0.017 TOR)</button></div>`).join('')+
+ `<div class="card"><h4 style="color:var(--cy)">Publish your plugin</h4>
+ <input class="inp" id="pn" placeholder="plugin name"><input class="inp" id="pd" placeholder="description">
+ <input class="inp" id="pu" placeholder="MCP url (https://…/mcp)"><button class="btn" onclick="publish()">Publish</button></div>`}
+async function install(id){const d=await post('/api/plugins/'+id+'/install');alert(d.message||JSON.stringify(d))}
+async function publish(){const d=await post('/api/plugins',{name:document.getElementById('pn').value,description:document.getElementById('pd').value,url:document.getElementById('pu').value,public:true});if(d.ok){alert('Published!');loadTab('plugins')}else alert(JSON.stringify(d))}
+function chartsHTML(){return `<div class="card"><h4 style="color:var(--cy)">Quantum circuits / runs</h4><canvas id="c1" height="120"></canvas></div>
+ <div class="card"><h4 style="color:var(--cy)">Agent activity</h4><canvas id="c2" height="120"></canvas></div>`}
+function initCharts(){
+  Object.values(charts).forEach(c=>c.destroy());charts={};
+  charts.c1=new Chart(document.getElementById('c1'),{type:'bar',data:{labels:['bell','ghz','qft','shor'],datasets:[{label:'runs',data:[42,18,33,7],backgroundColor:['#38e6ff','#c05cff','#6dff9e','#ffb347']}]},options:{responsive:true}});
+  charts.c2=new Chart(document.getElementById('c2'),{type:'doughnut',data:{labels:AGENTS,datasets:[{data:AGENTS.map((_,i)=>Math.floor(Math.random()*50)+5),backgroundColor:AV_COLORS}]},options:{responsive:true}});
+}
+function serverHTML(){return `<div class="card"><h4 style="color:var(--cy)">MCP Server Screen</h4>
+ <div style="background:#000;border-radius:8px;padding:12px;font-family:monospace;font-size:11px;height:180px;overflow:auto;color:var(--gr)" id="srvOut">connecting…</div>
+ <button class="btn" onclick="probeServer()">Ping MCP</button>
+ <button class="btn" onclick="probeTool()">Run getHealth</button></div>`}
+async function probeServer(){const el=document.getElementById('srvOut');el.textContent='pinging…';const d=await post('/api/lab/tool',{tool:'ping'});el.textContent=JSON.stringify(d,null,2)}
+async function probeTool(){const el=document.getElementById('srvOut');el.textContent='running…';const d=await post('/api/lab/tool',{tool:'getHealth'});el.textContent=JSON.stringify(d,null,2)}
+function audioHTML(){return `<div class="card"><h4 style="color:var(--cy)">Voice / Audio</h4>
+ <button class="btn" onclick="transcribe()">🎙 Transcribe (mic)</button>
+ <div id="audioOut" style="font-size:11px;color:var(--dim);margin-top:8px"></div></div>`}
+async function transcribe(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){document.getElementById('audioOut').textContent='Speech API not supported.';return}
+  const r=new SR();r.lang='en-US';
+  document.getElementById('audioOut').textContent='listening…';
+  r.onresult=e=>{const t=e.results[0][0].transcript;document.getElementById('audioOut').textContent='Heard: '+t;document.getElementById('msg').value=t};
+  r.onerror=e=>document.getElementById('audioOut').textContent='ERR: '+e.error;
+  r.start();
+}
+// ===== 3D Background =====
+function init3D(){
+  const c=document.getElementById('bg3d');const s=new THREE.Scene();const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,1000);
+  const r=new THREE.WebGLRenderer({canvas:c,alpha:true});r.setSize(innerWidth,innerHeight);cam.position.z=8;
+  const g=new THREE.IcosahedronGeometry(2.2,1);const m=new THREE.MeshBasicMaterial({color:0x38e6ff,wireframe:true,transparent:true,opacity:.35});
+  const core=new THREE.Mesh(g,m);s.add(core);
+  const pts=[];for(let i=0;i<200;i++){pts.push(new THREE.Vector3((Math.random()-.5)*30,(Math.random()-.5)*30,(Math.random()-.5)*30))}
+  const pg=new THREE.BufferGeometry().setFromPoints(pts);const pm=new THREE.PointsMaterial({color:0xc05cff,size:.06});s.add(new THREE.Points(pg,pm));
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(3.2,.02,16,100),new THREE.MeshBasicMaterial({color:0x6dff9e,transparent:true,opacity:.5}));s.add(ring);
+  function loop(){requestAnimationFrame(loop);core.rotation.x+=.003;core.rotation.y+=.005;ring.rotation.x+=.001;ring.rotation.z+=.003;r.render(s,cam)}
+  loop();addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();r.setSize(innerWidth,innerHeight)});
+}
+boot();init3D();
+</script>
+</body>
+</html>

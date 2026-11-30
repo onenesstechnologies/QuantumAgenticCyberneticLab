@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: qacc-chatbox
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: MCP_URL
+        value: https://qacc-mcp.onrender.com
+      - key: TOR_API
+        value: https://www.torblockchain.fun
