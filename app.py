@@ -466,9 +466,9 @@ def install_plugin(pid):
 
 # ── seed ──────────────────────────────────────────────────────
 def _seed():
-    pid="plugin_qacc_official"
-    PLUGINS[pid]={"id":pid,"name":"QACC Lab",
-        "description":"55-tool Quantum Agentic Cryptographic Computing Lab. 10 Almo 0.1 agents, Ed25519/secp256k1, quantum circuits, sandbox Python.",
+    pid="plugin_qacb_official"
+    PLUGINS[pid]={"id":pid,"name":"Quantum Agentic Cybernetic Biotech",
+        "description":"30-tool biotech research MCP by OneNess Technologies. Hermes agent, DeepSeek Flash, seeded Cirq simulations, seven public databases and a durable Discovery Board.",
         "url":MCP_URL+"/mcp",
         "logo":"https://cyan-deep-magpie-676.mypinata.cloud/ipfs/bafybeihur4eo7oifxqahw7ze3o6ujvy7ltfmzmfkiq46j33jzwurl2w3ze?pinataGatewayToken=fvfdMA6s8XyRJ3C2Lp6_ScBrMLuuvUoo5tKWCGpXCkPdYVsm6mW_TWXlXE9PYi7A",
         "public":True,"owner":"system","tor_wallet":"","created":time.time(),"downloads":0,"tor_earned":0.0}

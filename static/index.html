@@ -404,6 +404,7 @@ function pluginsHTML(list){
     +'<div class="stat"><span>Downloads</span><b>'+(p.downloads||0)+'</b></div>'
     +'<div class="stat"><span>Earned</span><b>'+(p.tor_earned||0)+' TOR</b></div>'
     +(p.tor_wallet?'<div style="font-size:10px;color:var(--dim)">Wallet: '+p.tor_wallet.substring(0,24)+'...</div>':'')
+    +(p.url&&p.url.indexOf('qacb-mcp')>=0?'<button class="btn-sm" onclick="loadTab(\'server\');setTimeout(qacbSelfTest,150)">Verify plugin</button> ':'')
     +'<button class="btn" onclick="install(\''+p.id+'\')">Install (creator +0.017 TOR auto-pay)</button></div>').join('')
   +'<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">Publish Your Plugin</h4>'
   +'<input class="inp" id="pn" placeholder="Plugin name">'
