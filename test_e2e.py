@@ -24,7 +24,7 @@ PORT = 10099
 os.environ['PORT'] = str(PORT)
 os.environ['DEEPSEEK_API_KEY'] = vals.get('DEEPSEEK_API_KEY', '')
 os.environ['DEEPSEEK_BASE_URL'] = vals.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')
-os.environ['DEEPSEEK_MODEL'] = 'deepseek-v4-pro'
+os.environ['DEEPSEEK_MODEL'] = 'deepseek-flash'
 os.environ['MCP_URL'] = 'http://127.0.0.1:1'   # force MCP failure -> exercise fallback path
 
 sys.path.insert(0, os.getcwd())
@@ -123,7 +123,7 @@ try:
     pl = r.get('plugins', [])
     check('plugin listed (public)', any(p.get('name') == 'test-plugin' for p in pl), [p.get('name') for p in pl])
     check('plugin wallet stored',
-          any(p.get('tor_wallet') == 'TORwallet123' for p in pl), 'wallet missing')
+          any(p.get('tor_wallet') == 'TORwallet123' for p in pl), 'checking tor_wallet round-trip')
     if pid:
         r, s = req('/api/plugins/' + pid + '/install', {})
         check('plugin install + TOR payout', s == 200 and r.get('paid') is True and r.get('downloads') == 1, r)

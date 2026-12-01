@@ -12,7 +12,7 @@ TOR_API  = os.environ.get("TOR_API","https://www.torblockchain.fun").rstrip("/")
 PORT     = int(os.environ.get("PORT",10000))
 DS_KEY   = os.environ.get("DEEPSEEK_API_KEY","").strip()
 DS_URL   = os.environ.get("DEEPSEEK_BASE_URL","https://api.deepseek.com").rstrip("/")
-DS_MODEL = os.environ.get("DEEPSEEK_MODEL","deepseek-v4-pro")
+DS_MODEL = os.environ.get("DEEPSEEK_MODEL","deepseek-flash")
 
 SESSIONS     = {}
 PLUGINS      = {}
