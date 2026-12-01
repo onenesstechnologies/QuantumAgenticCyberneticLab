@@ -46,9 +46,18 @@ def _post_json(url,payload,timeout=90):
         with urllib.request.urlopen(req,timeout=timeout) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
-def _mcp(tool,args=None):
+def _mcp_target(url=None):
+    """Resolve a plugin endpoint, defaulting to the lab-configured MCP_URL."""
+    target=(url or MCP_URL or "").rstrip("/")
+    if not (target.startswith("https://") or target.startswith("http://127.0.0.1")):
+        return MCP_URL
+    if not target.endswith("/mcp"):
+        target+="/mcp"
+    return target
+
+def _mcp(tool,args=None,url=None):
     """Call a tool and return its payload (already unwrapped from the MCP envelope)."""
-    r,e=_post_json(MCP_URL+"/mcp",{"jsonrpc":"2.0","id":1,"method":"tools/call",
+    r,e=_post_json(_mcp_target(url),{"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":tool,"arguments":args or {}}})
     if e: return {"error":e,"source":"mcp"}
     if "error" in r: return {"error":r["error"],"source":"mcp"}
@@ -250,19 +259,19 @@ def captain_alias():
 def lab_health():
     s,er,c=_require()
     if er: return er,c
-    return jsonify(_mcp("getHealth"))
+    return jsonify(_mcp("getHealth",url=request.args.get("url","")))
 
 @app.route("/api/lab/tool",methods=["POST"])
 def lab_tool():
     s,er,c=_require()
     if er: return er,c
     d=request.get_json(force=True) or {}
-    return jsonify(_mcp(str(d.get("tool","ping")),d.get("args") or {}))
+    return jsonify(_mcp(str(d.get("tool","ping")),d.get("args") or {},url=d.get("url") or ""))
 
 # ── hosted plugin self-test (Quantum Agentic Cybernetic Biotech) ─
-def _selftest_step(name:str,tool:str,args:dict,verify) -> dict:
+def _selftest_step(name:str,tool:str,args:dict,verify,url:str="") -> dict:
     """Call one MCP tool through the lab proxy and verdict the payload."""
-    payload=_mcp(tool,args)
+    payload=_mcp(tool,args,url=url)
     try:
         ok,detail=verify(payload if isinstance(payload,dict) else {})
     except Exception as exc:
@@ -300,21 +309,23 @@ def lab_selftest():
     """Run the hosted MCP plugin checks; requires a lab session."""
     s,er,c=_require()
     if er: return er,c
+    body=request.get_json(silent=True) or {}
+    url=str(body.get("url") or request.args.get("url","")).strip()
     started=time.time()
     checks=[
-        _selftest_step("Health handshake","getHealth",{},_verify_health),
-        _selftest_step("Skill registry","listResearchSkills",{},_verify_skills),
+        _selftest_step("Health handshake","getHealth",{},_verify_health,url),
+        _selftest_step("Skill registry","listResearchSkills",{},_verify_skills,url),
         _selftest_step("Public evidence lookup","lookupPublicDatabase",
-                       {"source":"ensembl","query":"TP53","limit":1},_verify_lookup),
+                       {"source":"ensembl","query":"TP53","limit":1},_verify_lookup,url),
         _selftest_step("Seeded Cirq benchmark","runExperiment",
                        {"kind":"cirq_circuit_benchmark","params":{"circuit":"bell","shots":128},
-                        "seed":3},_verify_experiment),
-        _selftest_step("Discovery Board","searchDiscoveryBoard",{},_verify_board),
+                        "seed":3},_verify_experiment,url),
+        _selftest_step("Discovery Board","searchDiscoveryBoard",{},_verify_board,url),
     ]
     passed=sum(1 for x in checks if x["ok"])
     return jsonify({"ok":passed==len(checks),"passed":passed,"total":len(checks),
-        "mcp_url":MCP_URL,"user":s["user"],"elapsed":round(time.time()-started,2),
-        "checks":checks})
+        "mcp_url":_mcp_target(url) if url else MCP_URL,"user":s["user"],
+        "elapsed":round(time.time()-started,2),"checks":checks})
 
 # ── session history ───────────────────────────────────────────
 @app.route("/api/sessions/history")

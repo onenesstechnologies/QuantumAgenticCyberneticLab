@@ -404,7 +404,7 @@ function pluginsHTML(list){
     +'<div class="stat"><span>Downloads</span><b>'+(p.downloads||0)+'</b></div>'
     +'<div class="stat"><span>Earned</span><b>'+(p.tor_earned||0)+' TOR</b></div>'
     +(p.tor_wallet?'<div style="font-size:10px;color:var(--dim)">Wallet: '+p.tor_wallet.substring(0,24)+'...</div>':'')
-    +(p.url&&p.url.indexOf('qacb-mcp')>=0?'<button class="btn-sm" onclick="loadTab(\'server\');setTimeout(qacbSelfTest,150)">Verify plugin</button> ':'')
+    +(p.url&&p.url.indexOf('qacb-mcp')>=0?'<button class="btn-sm" onclick="loadTab(\'server\');setTimeout(function(){qacbSelfTest(\''+p.url+'\')},150)">Verify plugin</button> ':'')
     +'<button class="btn" onclick="install(\''+p.id+'\')">Install (creator +0.017 TOR auto-pay)</button></div>').join('')
   +'<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">Publish Your Plugin</h4>'
   +'<input class="inp" id="pn" placeholder="Plugin name">'
@@ -432,10 +432,10 @@ function serverHTML(){return '<div class="card"><h4 style="color:var(--cy);margi
   +'<button class="btn" onclick="probeTool()">Run getHealth</button>'
   +'<button class="btn" onclick="qacbSelfTest()">Run QACB self-test</button>'
   +'<div id="selfTestOut" style="margin-top:8px"></div></div>'}
-async function qacbSelfTest(){
+async function qacbSelfTest(url){
   const el=document.getElementById('selfTestOut');
   el.innerHTML='<div style="color:var(--dim);font-size:11px">running 5 plugin checks...</div>';
-  const d=await post('/api/lab/selftest',{});
+  const d=await post('/api/lab/selftest',{url:url||''});
   if(!d.checks){el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(JSON.stringify(d))+'</div>';return}
   const head='<div style="font-size:12px;margin-bottom:6px;color:'+(d.ok?'var(--gr)':'#ff6b6b')+'">'
     +d.passed+'/'+d.total+' checks passed in '+d.elapsed+'s &middot; '+d.mcp_url+'</div>';
