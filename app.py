@@ -472,6 +472,13 @@ def _seed():
         "url":MCP_URL+"/mcp",
         "logo":"https://cyan-deep-magpie-676.mypinata.cloud/ipfs/bafybeihur4eo7oifxqahw7ze3o6ujvy7ltfmzmfkiq46j33jzwurl2w3ze?pinataGatewayToken=fvfdMA6s8XyRJ3C2Lp6_ScBrMLuuvUoo5tKWCGpXCkPdYVsm6mW_TWXlXE9PYi7A",
         "public":True,"owner":"system","tor_wallet":"","created":time.time(),"downloads":0,"tor_earned":0.0}
+    PLUGINS["plugin_qacp_power"]={
+        "id":"plugin_qacp_power","name":"Quantum Agentic Cybernetic Power (QACP)",
+        "description":"62-tool energy research MCP by OneNess Technologies: Ontario IESO demand, NASA POWER solar/weather, NASA PCoE and Sandia battery evidence, IAEA and NIST reference data, Cirq benchmarks, the Hermes agent and a durable Discovery Board.",
+        "url":os.environ.get("QACP_URL","https://qacp-mcp.onrender.com").rstrip("/")+"/mcp",
+        "logo":"","public":True,"owner":"system",
+        "tor_wallet":"TOR1os3f7vcw4n3clhd2twdf6rbffvsjxofuonion",
+        "created":time.time(),"downloads":0,"tor_earned":0.0}
     DISCOVERIES["disc_seed_01"]={
         "id":"disc_seed_01","title":"Ed25519 Seed Recovery via Fault Injection",
         "summary":"QACC reproduced a theoretical fault-injection attack on Ed25519 using synthetic nonce bias — 19/20 cycles passed Sentinel audit.",
@@ -483,6 +490,21 @@ def _seed():
         "chart_data":{"type":"bar","labels":["C1","C2","C3","C4","C5","C6","C7","C8","C9","C10"],
                       "datasets":[{"label":"Confidence Score",
                                    "data":[0.91,0.88,0.95,0.87,0.93,0.90,0.89,0.94,0.86,0.92],
+                                   "color":"#38e6ff"}]},
+        "created":time.time(),"updated":time.time()}
+    DISCOVERIES["disc_qacp_benchmark"]={
+        "id":"disc_qacp_benchmark",
+        "title":"Seeded 3-arm benchmark reproduces exactly on the live QACP server, but the Cirq arm shows no advantage",
+        "summary":"Two identical seeded runs on https://qacp-mcp.onrender.com reproduce input hash 2193cccbd28370af and identical arm scores. The Cirq kernel-fusion arm scored 0.920 test MSE against 0.409 for the classical ridge baseline, so no quantum advantage is claimed. The same 24-hour profile shows a 51.04% PV-only peak reduction.",
+        "details":"Arguments: samples=80, qubits=3, shots=512, seed=20251201; circuit depth 8, 16 gates, 56/24 train-test split. Arms (test MSE): classical_baseline 0.409494, classical_agent_fusion 0.473792, agent_fusion_cirq 0.920016. Best arm classical_baseline; advantage_claimed=false. Repeating the call changes only runtime_s and encoding_decoding_s. Encoding and decoding (0.239 s) dominates the fusion runtime, which is why a simulator result is not evidence of advantage. Microgrid check: PV-only dispatch reduces the 0.96 MW peak to 0.47 MW (51.04%) and unmet energy by 83.86% over 24 hours.",
+        "reproduction":"1) POST https://qacp-mcp.onrender.com/mcp with {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"run_matched_benchmark\",\"arguments\":{\"samples\":80,\"qubits\":3,\"shots\":512,\"seed\":20251201}}}\n2) Repeat the call and compare input_hash and arms.\n3) Call search_discoveries with query 2193cccbd28370af on the same endpoint to read the durable record.",
+        "tags":["quantum","cirq","benchmark","reproducibility","negative-result","microgrid","energy"],
+        "owner":"system","visibility":"public",
+        "attribution":{"username":"OneNess Technologies (QACP MCP)","email":"bspgrowtech@gmail.com",
+                       "social":"https://qacp-mcp.onrender.com/healthz"},
+        "chart_data":{"type":"bar",
+                      "labels":["classical_baseline","classical_agent_fusion","agent_fusion_cirq"],
+                      "datasets":[{"label":"test MSE (seed 20251201)","data":[0.409494,0.473792,0.920016],
                                    "color":"#38e6ff"}]},
         "created":time.time(),"updated":time.time()}
 _seed()
