@@ -3,7 +3,7 @@ services:
     name: qacc-chatbox
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app
+    startCommand: gunicorn app:app --workers 1 --threads 8 --timeout 120
     envVars:
       - key: PORT
         value: 10000
@@ -11,3 +11,9 @@ services:
         value: https://qacc-mcp.onrender.com
       - key: TOR_API
         value: https://www.torblockchain.fun
+      - key: DEEPSEEK_BASE_URL
+        value: https://api.deepseek.com
+      - key: DEEPSEEK_MODEL
+        value: deepseek-v4-pro
+      - key: DEEPSEEK_API_KEY
+        sync: false

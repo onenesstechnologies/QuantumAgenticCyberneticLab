@@ -10,6 +10,9 @@ CORS(app)
 MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp.onrender.com").rstrip("/")
 TOR_API  = os.environ.get("TOR_API","https://www.torblockchain.fun").rstrip("/")
 PORT     = int(os.environ.get("PORT",10000))
+DS_KEY   = os.environ.get("DEEPSEEK_API_KEY","").strip()
+DS_URL   = os.environ.get("DEEPSEEK_BASE_URL","https://api.deepseek.com").rstrip("/")
+DS_MODEL = os.environ.get("DEEPSEEK_MODEL","deepseek-v4-pro")
 
 SESSIONS     = {}
 PLUGINS      = {}
@@ -22,6 +25,11 @@ SUB_USD = 19.99
 WALLET  = "TOR1os3f7vcw4n3clhd2twdf6rbffvsjxofuonion"
 AGENTS  = ["metis","hypatia","euclid","archimedes","eratosthenes",
            "argus","hephaestus","homer","hermes","sentinel"]
+ROLES   = {"metis":"Strategist","hypatia":"Mathematician","euclid":"Geometer",
+           "archimedes":"Engineer","eratosthenes":"Analyst","argus":"Observer",
+           "hephaestus":"Builder","homer":"Narrator","hermes":"Coordinator",
+           "sentinel":"Auditor"}
+LABEL   = "Almo 0.1"
 
 # ── helpers ──────────────────────────────────────────────────
 def _get(url):
@@ -30,19 +38,27 @@ def _get(url):
         with urllib.request.urlopen(req,timeout=10) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
-def _post_json(url,payload):
+def _post_json(url,payload,timeout=90):
     try:
         data=json.dumps(payload).encode()
         req=urllib.request.Request(url,data=data,method="POST",
             headers={"Content-Type":"application/json","Accept":"application/json"})
-        with urllib.request.urlopen(req,timeout=15) as r: return json.loads(r.read()),None
+        with urllib.request.urlopen(req,timeout=timeout) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
 def _mcp(tool,args=None):
+    """Call a tool and return its payload (already unwrapped from the MCP envelope)."""
     r,e=_post_json(MCP_URL+"/mcp",{"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":tool,"arguments":args or {}}})
-    if e: return {"error":e}
-    return r.get("result",r)
+    if e: return {"error":e,"source":"mcp"}
+    if "error" in r: return {"error":r["error"],"source":"mcp"}
+    res=r.get("result",r)
+    c=res.get("content") if isinstance(res,dict) else None
+    if isinstance(c,list):
+        txt="".join(x.get("text","") for x in c if isinstance(x,dict))
+        try: return json.loads(txt)
+        except Exception: return {"text":txt}
+    return res
 
 def _tor_price():
     d,_=_get(TOR_API+"/api/market/tor")
@@ -72,12 +88,55 @@ def _tor_payout(to_wallet:str, amount:float):
         pass
 
 def _extract_text(result) -> str:
-    if isinstance(result,str): return result
+    """Pull clean human-readable text out of any tool payload shape."""
+    if isinstance(result,str):
+        s=result
+        try:
+            j=json.loads(s)
+            return _extract_text(j)
+        except Exception:
+            return s
     if isinstance(result,dict):
-        c=result.get("content","")
-        if isinstance(c,list): return " ".join(x.get("text","") for x in c if isinstance(x,dict))
-        return str(c)
+        for k in ("reply","response","text","message","result","output","plan","finding"):
+            v=result.get(k)
+            if isinstance(v,str) and v.strip(): return v.strip()
+        if isinstance(result.get("content"),list):
+            return " ".join(x.get("text","") for x in result["content"] if isinstance(x,dict)).strip()
+        if "error" in result:
+            return "Almo 0.1 could not reach its reasoning core: %s" % result["error"]
     return str(result)
+
+def _ds_chat(messages,max_tokens=700):
+    """Direct DeepSeek call. Returns (text, error)."""
+    if not DS_KEY: return None,"DEEPSEEK_API_KEY not set"
+    payload=json.dumps({"model":DS_MODEL,"messages":messages,"stream":False,
+        "max_tokens":max_tokens,"thinking":{"type":"disabled"}}).encode()
+    req=urllib.request.Request(DS_URL+"/chat/completions",data=payload,method="POST",
+        headers={"Content-Type":"application/json","Authorization":"Bearer "+DS_KEY,
+                 "Accept":"application/json"})
+    try:
+        with urllib.request.urlopen(req,timeout=90) as r:
+            d=json.loads(r.read())
+            m=d["choices"][0]["message"]
+            txt=(m.get("content") or "").strip() or (m.get("reasoning_content") or "").strip()
+            return (txt or None),(None if txt else "empty completion")
+    except Exception as e:
+        return None,str(e)
+
+def _persona(agent):
+    a=(agent or "").lower()
+    if a in AGENTS:
+        return ("You are %s, the %s agent of the Almo 0.1 lab, a quantum agentic "
+                "cryptographic computing lab. Speak with real technical depth, stay in "
+                "character as the %s, and answer the question directly without preamble."
+                % (a.capitalize(),ROLES[a],ROLES[a]))
+    return ("You are Almo 0.1, the Captain of a quantum agentic cryptographic computing lab "
+            "staffed by ten specialist agents (Metis Strategist, Hypatia Mathematician, "
+            "Euclid Geometer, Archimedes Engineer, Eratosthenes Analyst, Argus Observer, "
+            "Hephaestus Builder, Homer Narrator, Hermes Coordinator, Sentinel Auditor). "
+            "You have 55 tools: quantum circuit simulation, Ed25519/secp256k1 crypto probes, "
+            "a Python sandbox, research campaigns and artifacts. Give direct, substantive, "
+            "technically accurate answers. Never refuse and never ask permission - answer.")
 
 def _suggest_discovery(text:str)->bool:
     kw=["discovered","found that","result:","conclusion:","proved","verified",
@@ -142,17 +201,36 @@ def chat():
     if er: return er,c
     d=request.get_json(force=True) or {}
     msg=str(d.get("message","")).strip()
-    ag=str(d.get("agent","hermes")).lower()
-    if ag not in AGENTS: ag="hermes"
+    ag=str(d.get("agent") or "almo").lower().strip()
+    if ag in ("captain","almo","",None): ag="almo"
+    elif ag not in AGENTS: ag="almo"
     if not msg: return jsonify({"error":"message required"}),400
     u=s["user"]
     if u not in CHAT_HISTORY: CHAT_HISTORY[u]=[]
     CHAT_HISTORY[u].append({"role":"user","content":msg,"agent":ag,"ts":time.time()})
-    result=_mcp("askCaptain",{"message":msg,"entity":f"agent:{ag}"})
-    reply_text=_extract_text(result)
-    CHAT_HISTORY[u].append({"role":"assistant","content":reply_text,"agent":ag,"ts":time.time()})
-    return jsonify({"agent":ag,"message":msg,"response":result,"ts":time.time(),
-                    "suggest_discovery":_suggest_discovery(reply_text)})
+
+    history=[{"role":m["role"],"content":m["content"]}
+             for m in CHAT_HISTORY[u][-10:-1] if m.get("role") in ("user","assistant")]
+    messages=[{"role":"system","content":_persona(ag)}]+history+[{"role":"user","content":msg}]
+
+    reply,err=_ds_chat(messages)
+    source="deepseek"
+    if not reply:
+        # Fall back to the MCP lab (also DeepSeek-backed) then to a graceful message.
+        payload=_mcp("askCaptain",{"message":msg,"entity":("agent:"+ag) if ag in AGENTS else None})
+        reply=_extract_text(payload)
+        source="mcp"
+        if not reply or reply.startswith("Almo 0.1 could not reach"):
+            reply=("Almo 0.1 is briefly offline (reasoning core: %s). "
+                   "The lab itself is still running - try the Lab tab or ask again shortly."
+                   % (err or "unavailable"))
+            source="offline"
+
+    CHAT_HISTORY[u].append({"role":"assistant","content":reply,"agent":ag,"ts":time.time()})
+    return jsonify({"agent":ag,"label":LABEL if ag=="almo" else ag.capitalize(),
+                    "role":ROLES.get(ag,"Captain"),"message":msg,"text":reply,
+                    "source":source,"ts":time.time(),
+                    "suggest_discovery":_suggest_discovery(reply)})
 
 @app.route("/api/lab/health")
 def lab_health():
