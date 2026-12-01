@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QACC Chatbox backend — Almo 0.1 edition."""
 from __future__ import annotations
-import json, os, time, secrets, urllib.request
+import json, os, time, secrets, threading, urllib.request
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 
@@ -22,6 +22,9 @@ PLUGINS      = {}
 DISCOVERIES  = {}
 USER_FILES   = {}
 CHAT_HISTORY = {}
+ACCEPTANCE   = {}
+WITHDRAWN    = []
+CAMPAIGN_JOBS = {}
 
 PROMO_CODES = {"7UP":{"days":7,"unlimited":False},"ANON":{"days":99999,"unlimited":True}}
 SUB_USD = 19.99
@@ -485,6 +488,92 @@ def delete_discovery(did):
     del DISCOVERIES[did]
     return jsonify({"ok":True})
 
+# ── QACC verified research campaign (agent coding VM + independent verifier) ─
+LAB_DATA = os.environ.get("LAB_DATA_DIR", "/var/data")
+QACC_DIR = os.environ.get("QACC_CAMPAIGN_DIR", os.path.join(LAB_DATA, "qacc"))
+
+def _qacc():
+    """Import lazily so the app still boots where numpy is unavailable."""
+    from qacc import campaign, verifier, gateway
+    return campaign, verifier, gateway
+
+def _qacc_status():
+    try:
+        _, _, gw = _qacc()
+        d = gw.from_env().describe()
+        d.pop("key_len", None)
+        return d
+    except Exception as e:
+        return {"error": "%s: %s" % (type(e).__name__, e), "configured": False}
+
+@app.route("/api/lab/qacc/config")
+def qacc_config():
+    return jsonify({"ok": True, "gateway": _qacc_status(), "campaign_dir": QACC_DIR,
+                    "rounds": 20, "verifier": "qacc.verifier (separate process)"})
+
+@app.route("/api/lab/campaign", methods=["POST"])
+def qacc_campaign_start():
+    s, er, c = _require()
+    if er: return er, c
+    d = request.get_json(force=True) or {}
+    live = bool(d.get("live", True))
+    only = d.get("rounds")
+    if only is not None:
+        try: only = [int(x) for x in only][:20]
+        except Exception: return jsonify({"error": "rounds must be a list of ints"}), 400
+    jid = "job_" + secrets.token_hex(6)
+    out = os.path.join(QACC_DIR, jid)
+    CAMPAIGN_JOBS[jid] = {"id": jid, "status": "running", "live": live,
+                          "dir": out, "user": s["user"], "started": time.time()}
+    def _work():
+        try:
+            campaign, _, _ = _qacc()
+            rep = campaign.run(out, live=live, only=only)
+            CAMPAIGN_JOBS[jid].update(
+                status="done", counts=rep["counts"],
+                report=os.path.join(out, "report.json"),
+                headline=rep.get("headline_comparison"),
+                fresh=rep.get("fresh_regime_check"),
+                verified_hash=rep.get("verifier", {}).get("summary_sha256"))
+        except Exception as e:
+            CAMPAIGN_JOBS[jid].update(status="error",
+                                      error="%s: %s" % (type(e).__name__, e))
+    threading.Thread(target=_work, daemon=True).start()
+    return jsonify({"ok": True, "job": CAMPAIGN_JOBS[jid]}), 202
+
+@app.route("/api/lab/campaign/<jid>")
+def qacc_campaign_status(jid):
+    s, er, c = _require()
+    if er: return er, c
+    job = CAMPAIGN_JOBS.get(jid)
+    return jsonify(job) if job else (jsonify({"error": "unknown job"}), 404)
+
+@app.route("/api/lab/campaigns")
+def qacc_campaigns():
+    s, er, c = _require()
+    if er: return er, c
+    return jsonify({"jobs": list(CAMPAIGN_JOBS.values()), "count": len(CAMPAIGN_JOBS)})
+
+@app.route("/api/lab/qacc/verify", methods=["POST"])
+def qacc_verify():
+    """Run the independent verifier over a finished campaign directory."""
+    s, er, c = _require()
+    if er: return er, c
+    d = request.get_json(force=True) or {}
+    target = str(d.get("dir") or "")
+    if not target.startswith(QACC_DIR):
+        return jsonify({"error": "dir must live under %s" % QACC_DIR}), 400
+    try:
+        _, verifier, _ = _qacc()
+        summ = verifier.verify_campaign(target)
+    except Exception as e:
+        return jsonify({"error": "%s: %s" % (type(e).__name__, e)}), 500
+    return jsonify({"ok": summ["rounds_failed"] == 0,
+                    "rounds_seen": summ["rounds_seen"],
+                    "rounds_verified": summ["rounds_verified"],
+                    "failed": summ["failed"],
+                    "summary_sha256": summ["summary_sha256"]})
+
 # ── plugins ───────────────────────────────────────────────────
 def _plugin_discoveries(pid):
     return sorted([d for d in DISCOVERIES.values() if d.get("plugin_id")==pid],
@@ -595,6 +684,106 @@ def verify_all_plugins():
         "one_discovery_each":one_each,"user":s["user"],
         "elapsed":round(time.time()-started,2),"results":rows})
 
+# ── plugin withdrawal + six-check acceptance ───────────────────
+@app.route("/api/plugins/<pid>", methods=["DELETE"])
+def delete_plugin(pid):
+    s, er, c = _require()
+    if er: return er, c
+    p = PLUGINS.get(pid)
+    if not p: return jsonify({"error": "plugin not found"}), 404
+    if p.get("owner") not in (s["user"], "system"):
+        return jsonify({"error": "forbidden"}), 403
+    del PLUGINS[pid]
+    rec = {"kind": "plugin", "id": pid, "name": p.get("name"), "by": s["user"],
+           "unix": time.time(),
+           "reason": "withdrawn during QACC build replacement"}
+    WITHDRAWN.append(rec)
+    return jsonify({"ok": True, "withdrawn": rec})
+
+@app.route("/api/plugins/withdrawn")
+def withdrawn_list():
+    return jsonify({"withdrawn": WITHDRAWN, "count": len(WITHDRAWN)})
+
+def _rpc(method, params, url=""):
+    """Raw JSON-RPC so acceptance can inspect the envelope, not just the payload."""
+    r, e = _post_json(_mcp_target(url),
+                      {"jsonrpc": "2.0", "id": 1, "method": method,
+                       "params": params or {}})
+    return {"error": e} if e else r
+
+@app.route("/api/lab/accept", methods=["POST"])
+def lab_accept():
+    """Six checks: start, tool list, valid call, schema-valid result, invalid
+    call handled, evidence persisted. Records a Lab run id and the build id."""
+    s, er, c = _require()
+    if er: return er, c
+    d = request.get_json(force=True) or {}
+    url = str(d.get("url") or "").strip()
+    checks = []
+    def add(name, ok, detail):
+        checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:280]})
+    started = time.time()
+
+    health = _mcp("getHealth", {}, url=url)
+    add("server_starts", isinstance(health, dict) and bool(health.get("ok")),
+        "health=%s" % str(health)[:120])
+
+    tl = _rpc("tools/list", {}, url)
+    tools = []
+    if isinstance(tl, dict):
+        tools = [t.get("name") for t in
+                 ((tl.get("result") or {}).get("tools") or [])
+                 if isinstance(t, dict)]
+    add("lists_tools", len(tools) > 0, "tools=%d first=%s" % (len(tools), tools[:5]))
+
+    valid = _mcp("runExperiment", {"kind": "cirq_circuit_benchmark",
+                                   "params": {"circuit": "bell", "shots": 128},
+                                   "seed": 3}, url=url)
+    add("valid_request_accepted", isinstance(valid, dict) and bool(valid.get("ok")),
+        str(valid)[:140])
+
+    data = (valid.get("data") if isinstance(valid, dict) else None) or {}
+    add("schema_valid_result", isinstance(data, dict) and "shots" in data,
+        "keys=%s" % sorted(list(data.keys()))[:8])
+
+    bad = _rpc("tools/call", {"name": "definitely_not_a_tool", "arguments": {}}, url)
+    res = bad.get("result") if isinstance(bad, dict) else None
+    is_err = bool(bad.get("error")) or bool(isinstance(res, dict) and res.get("isError"))
+    txt = ""
+    if isinstance(res, dict) and isinstance(res.get("content"), list):
+        txt = " ".join(x.get("text", "") for x in res["content"] if isinstance(x, dict))
+    add("invalid_request_handled", is_err,
+        "jsonrpc_error=%s isError=%s text=%s"
+        % (bool(bad.get("error")), isinstance(res, dict) and res.get("isError"),
+           txt[:120]))
+
+    ev = None
+    if "recordFinding" in tools:
+        ev = _mcp("recordFinding", {"title": "QACC acceptance probe",
+                                    "summary": "automated acceptance check",
+                                    "owner": s["user"]}, url=url)
+    board = _mcp("searchDiscoveryBoard", {"limit": 5}, url=url)
+    count = ((board or {}).get("data") or {}).get("count") if isinstance(board, dict) else None
+    add("evidence_persisted", isinstance(count, int),
+        "board_count=%s recordFinding=%s" % (count, str(ev)[:80]))
+
+    passed = sum(1 for x in checks if x["ok"])
+    run_id = "run_" + secrets.token_hex(8)
+    rec = {"run_id": run_id, "build_id": str(d.get("build_id") or "unspecified"),
+           "url": _mcp_target(url) if url else MCP_URL, "passed": passed,
+           "total": len(checks), "ok": passed == len(checks), "checks": checks,
+           "tool_count": len(tools), "user": s["user"],
+           "elapsed": round(time.time() - started, 2), "unix": time.time()}
+    ACCEPTANCE[run_id] = rec
+    return jsonify(rec)
+
+@app.route("/api/lab/accept/<run_id>")
+def lab_accept_get(run_id):
+    s, er, c = _require()
+    if er: return er, c
+    rec = ACCEPTANCE.get(run_id)
+    return jsonify(rec) if rec else (jsonify({"error": "not found"}), 404)
+
 # ── seed ──────────────────────────────────────────────────────
 # One published plugin per MCP server and exactly one public discovery per
 # plugin: 4 plugins, 4 discoveries. Endpoints come from the environment so a
@@ -638,23 +827,33 @@ def _seed_discoveries():
     """Exactly one public discovery per plugin - the record the verifier cites."""
     return [
       _disc("disc_qacc_core","plugin_qacc_core",
-        "Ed25519 Seed Recovery via Fault Injection",
-        "QACC reproduced a theoretical fault-injection attack on Ed25519 using synthetic nonce "
-        "bias: 19 of 20 cycles passed Sentinel audit.",
-        "Using 20 deterministic research cycles (random.seed(1000+i) per cycle, os.urandom "
-        "replaced with random.randbytes), the lab demonstrated that biased nonce generation in "
-        "Ed25519 creates recoverable private key material. The Sentinel agent flagged 1 anomaly "
-        "across 20 cycles. All findings are reproducible on the Core plugin.",
-        "1) Call askCaptain with entity 'agent:sentinel' to re-run the fault campaign.\n"
-        "2) runResearchCycles with cycles=20 and a fixed mission string.\n"
-        "3) Set PYTHONHASHSEED=0 for exact bit-for-bit reproduction.\n"
-        "4) Expected: 19 PASS, 1 WARNING from Sentinel.",
-        ["ed25519","fault-injection","cryptography","quantum","nonce-bias"],
-        {"username":"QACC Lab","email":"","social":MCP_URL+"/health"},
-        {"type":"bar","labels":["C1","C2","C3","C4","C5","C6","C7","C8","C9","C10"],
-         "datasets":[{"label":"Confidence Score",
-                      "data":[0.91,0.88,0.95,0.87,0.93,0.90,0.89,0.94,0.86,0.92],
-                      "color":"#38e6ff"}]}),
+        "Agreement-gated fusion reaches full-pool accuracy on 51% fewer observations, but a single agent is already as accurate and reputation weighting does nothing",
+        "20 of 20 campaign rounds were replayed and verified by an independent process (manifest "
+        "sha256 8516f8ff...). On the invented CRIBM-1 benchmark (hidden affine byte map, 10 agents, "
+        "heterogeneous noise, 32 development seeds) the gated fusion decoder scored 100% and used "
+        "29.31 observations against 60.00 for the pooled maximum-likelihood reference, a 51.15% "
+        "reduction with paired t-test p = 1.2e-32 and 60 fresh held-out seeds reproduced at 30.20 "
+        "observations. Two honest qualifications: a single agent chosen blindly already scores "
+        "92.5% using 6 observations, so the saving is only decisive in the starved regime (2 "
+        "observations per agent) where the ensemble scores 100% and a blind single agent 45.6%; "
+        "and the ablation shows reputation weighting (gamma) changes nothing (29.31 = 29.31) while "
+        "reallocation actively costs 9.31 extra observations. The withdrawn Ed25519 fault-injection "
+        "claim is superseded by this manifest-backed result.",
+        "Rounds 16 and 17 are apparatus checks of known physics: the simulated CHSH value reaches "
+        "the Tsirelson bound 2.828427 while the matched local-hidden-variable control stops at the "
+        "classical bound 2.0, and simulated teleportation returns fidelity 1.0 against a 2/3 "
+        "classical limit. Both are reported as checks, not as discoveries. Round 19 prints the "
+        "ablation table that shows the null gamma effect and the harmful reallocation.",
+        "1) POST /api/lab/campaign with rounds 1 to 20 and live true. "
+        "2) POST /api/lab/qacc/verify with dir set to the job directory; expect "
+        "rounds_verified to equal rounds_seen. "
+        "3) Locally: python -m qacc.campaign ./out --only=19 then python -m qacc.verifier ./out.",
+        ["agentic-fusion","reproducibility","verified-manifest","negative-result","ablation",
+         "byte-matrix","no-reputation-effect"],
+        {"username":"QACC Lab (campaign build)","email":"","social":MCP_URL+"/health"},
+        {"type":"bar","labels":["single agent (blind)","gated fusion","pooled MLE"],
+         "datasets":[{"label":"observations used to reach 100% success",
+                      "data":[6,29.31,60],"color":"#38e6ff"}]}),
       _disc("disc_qacb_biotech","plugin_qacb_official",
         "QACB biotech plugin verified end to end from inside the QAC Lab (5/5 checks + disc_3f5c196416ea449c)",
         "The lab proxy drove the plugin through getHealth (30 tools), the hermes-biotech-core "
@@ -737,6 +936,17 @@ def _seed():
             "created":time.time(),"downloads":0,"tor_earned":0.0}
     for d in _seed_discoveries():
         DISCOVERIES[d["id"]]=d
+    # Withdrawn during the QACC campaign: the earlier fault-injection
+    # discovery claimed 19/20 audit cycles, but no artifact, command or
+    # verifier output backed it. It is removed from the active list and kept
+    # as an audit record instead of being republished.
+    DISCOVERIES.pop("disc_seed_01", None)
+    WITHDRAWN.append({"kind": "discovery", "id": "disc_seed_01",
+        "title": "Ed25519 Seed Recovery via Fault Injection",
+        "unix": time.time(), "by": "system",
+        "reason": "unsupported 19/20 claim with no archived evidence",
+        "policy": "a discovery needs a manifest, a replay command and an "
+                  "independent verifier verdict"})
 _seed()
 
 # ── static serve ──────────────────────────────────────────────

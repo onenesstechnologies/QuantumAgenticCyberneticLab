@@ -138,6 +138,7 @@ async function api(path,opts={}){
   return d;
 }
 function post(path,body){return api(path,{method:'POST',body:JSON.stringify(body)})}
+function get(path){return api(path,{method:'GET'})}
 function del(path){return api(path,{method:'DELETE'})}
 function patch(path,body){return api(path,{method:'PATCH',body:JSON.stringify(body)})}
 
@@ -524,7 +525,29 @@ function serverHTML(){return '<div class="card"><h4 style="color:var(--cy);margi
   +'<button class="btn" onclick="probeServer()" style="margin-top:6px">Ping MCP</button>'
   +'<button class="btn" onclick="probeTool()">Run getHealth</button>'
   +'<button class="btn" onclick="qacbSelfTest()">Run QACB self-test</button>'
+  +'<button class="btn" onclick="qacbAccept()">Acceptance (6 checks)</button>'
+  +'<button class="btn" onclick="qaccStatus()">QACC campaign</button>'
   +'<div id="selfTestOut" style="margin-top:8px"></div></div>'}
+async function qacbAccept(url){
+  const el=document.getElementById('selfTestOut');
+  el.innerHTML='<div style="color:var(--dim);font-size:11px">running 6 acceptance checks...</div>';
+  const d=await post('/api/lab/accept',{url:url||'','build_id':'qacb-mcp@campaign'});
+  if(!d.checks){el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(JSON.stringify(d))+'</div>';return}
+  el.innerHTML='<div style="font-size:12px;margin-bottom:6px;color:'+(d.ok?'var(--gr)':'#ff6b6b')+'">acceptance '
+    +d.passed+'/'+d.total+' &middot; run '+d.run_id+' &middot; tools '+d.tool_count+'</div>'
+    +d.checks.map(c=>'<div style="font-size:11px;margin:2px 0;color:'+(c.ok?'var(--gr)':'#ff6b6b')+'">'
+    +(c.ok?'[PASS] ':'[FAIL] ')+c.check+' <span style="color:var(--dim)">'+esc(c.detail)+'</span></div>').join('');
+}
+async function qaccStatus(){
+  const el=document.getElementById('selfTestOut');
+  el.innerHTML='<div style="color:var(--dim);font-size:11px">reading QACC campaign config...</div>';
+  const d=await get('/api/lab/qacc/config').catch(e=>({error:String(e)}));
+  const g=(d&&d.gateway)||{};
+  el.innerHTML='<div style="font-size:11px;color:var(--dim)">gateway: '
+    +esc((g.model_a||'?')+' + '+(g.model_b||'?')+' @ '+(g.base_url||'?')
+       +' &middot; key present: '+String(!!g.key_present)+' &middot; campaign dir: '+(d&&d.campaign_dir||'?'))
+    +'<br>20 rounds, independent verifier in a separate process. Discoveries require a manifest and a verifier verdict.</div>';
+}
 async function qacbSelfTest(url){
   const el=document.getElementById('selfTestOut');
   el.innerHTML='<div style="color:var(--dim);font-size:11px">running 5 plugin checks...</div>';

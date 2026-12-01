@@ -29,3 +29,13 @@ services:
         value: deepseek-flash
       - key: DEEPSEEK_API_KEY
         sync: false
+      - key: OLLAMA_BASE_URL
+        value: https://ollama.com
+      - key: MODEL_A
+        value: deepseek-v4.1-flash:cloud
+      - key: MODEL_B
+        value: glm-5.3-flash:cloud
+      - key: OLLAMA_API_KEY
+        sync: false
+      - key: LAB_DATA_DIR
+        value: /var/data

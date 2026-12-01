@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .git/
+campaigns/
+qacc/__pycache__/
+*.log
