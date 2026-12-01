@@ -7,7 +7,10 @@ from flask_cors import CORS
 
 app = Flask(__name__, static_folder='static', static_url_path='')
 CORS(app)
-MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp.onrender.com").rstrip("/")
+MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp-piw3.onrender.com").rstrip("/")
+QACB_URL = os.environ.get("QACB_URL","https://qacb-mcp.onrender.com").rstrip("/")
+QACP_URL = os.environ.get("QACP_URL","https://qacp-mcp.onrender.com").rstrip("/")
+QACMS_URL= os.environ.get("QACMS_URL","https://qacms-mcp.onrender.com").rstrip("/")
 TOR_API  = os.environ.get("TOR_API","https://www.torblockchain.fun").rstrip("/")
 PORT     = int(os.environ.get("PORT",10000))
 DS_KEY   = os.environ.get("DEEPSEEK_API_KEY","").strip()
@@ -38,11 +41,12 @@ def _get(url):
         with urllib.request.urlopen(req,timeout=10) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
-def _post_json(url,payload,timeout=90):
+def _post_json(url,payload,timeout=90,headers=None):
     try:
         data=json.dumps(payload).encode()
-        req=urllib.request.Request(url,data=data,method="POST",
-            headers={"Content-Type":"application/json","Accept":"application/json"})
+        hdrs={"Content-Type":"application/json","Accept":"application/json"}
+        if headers: hdrs.update(headers)
+        req=urllib.request.Request(url,data=data,method="POST",headers=hdrs)
         with urllib.request.urlopen(req,timeout=timeout) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
@@ -55,10 +59,16 @@ def _mcp_target(url=None):
         target+="/mcp"
     return target
 
-def _mcp(tool,args=None,url=None):
+def _plugin_headers(token_env):
+    """Per-plugin bearer token, read server-side so it never reaches the browser."""
+    if not token_env: return {}
+    tok=os.environ.get(token_env,"").strip()
+    return {"Authorization":"Bearer "+tok} if tok else {}
+
+def _mcp(tool,args=None,url=None,token_env=None):
     """Call a tool and return its payload (already unwrapped from the MCP envelope)."""
     r,e=_post_json(_mcp_target(url),{"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":tool,"arguments":args or {}}})
+        "params":{"name":tool,"arguments":args or {}}},headers=_plugin_headers(token_env))
     if e: return {"error":e,"source":"mcp"}
     if "error" in r: return {"error":r["error"],"source":"mcp"}
     res=r.get("result",r)
@@ -67,7 +77,42 @@ def _mcp(tool,args=None,url=None):
         txt="".join(x.get("text","") for x in c if isinstance(x,dict))
         try: return json.loads(txt)
         except Exception: return {"text":txt}
+    if isinstance(res,dict) and isinstance(res.get("structuredContent"),dict):
+        return res["structuredContent"]
     return res
+
+# ── plugin probing ───────────────────────────────────────────
+HEALTH_TOOLS=("getHealth","get_server_info","ping")
+
+def _as_int(v):
+    if isinstance(v,bool): return 0
+    if isinstance(v,int): return v
+    if isinstance(v,str) and v.strip().isdigit(): return int(v.strip())
+    return 0
+
+def _tools_count(payload):
+    """Tool count from any of the four plugin health envelopes."""
+    if not isinstance(payload,dict): return 0
+    nodes=[payload]
+    if isinstance(payload.get("data"),dict): nodes.insert(0,payload["data"])
+    if isinstance(payload.get("values"),dict): nodes.insert(0,payload["values"])
+    for node in nodes:
+        for k in ("tools","tool_count","tools_count","tools_registered"):
+            n=_as_int(node.get(k))
+            if n: return n
+    return 0
+
+def _probe_plugin(p):
+    """Handshake with one published plugin. Returns (payload, tools, error)."""
+    last=None
+    for tool in HEALTH_TOOLS:
+        payload=_mcp(tool,{},url=p.get("url"),token_env=p.get("token_env"))
+        last=payload
+        if isinstance(payload,dict) and payload.get("error"): continue
+        n=_tools_count(payload)
+        if n: return payload,n,None
+    if isinstance(last,dict) and last.get("error"): return last,0,str(last["error"])
+    return last,0,"no health payload"
 
 def _tor_price():
     d,_=_get(TOR_API+"/api/market/tor")
@@ -398,7 +443,8 @@ def create_discovery():
         attr={"username":str(d.get("attr_username","")).strip(),
               "email":str(d.get("attr_email","")).strip(),
               "social":str(d.get("attr_social","")).strip()}
-    rec={"id":did,"title":str(d.get("title","Unnamed Discovery")).strip(),
+    rec={"id":did,"plugin_id":str(d.get("plugin_id","")).strip(),
+         "title":str(d.get("title","Unnamed Discovery")).strip(),
          "summary":str(d.get("summary","")).strip(),
          "details":str(d.get("details","")).strip(),
          "reproduction":str(d.get("reproduction","")).strip(),
@@ -440,9 +486,28 @@ def delete_discovery(did):
     return jsonify({"ok":True})
 
 # ── plugins ───────────────────────────────────────────────────
+def _plugin_discoveries(pid):
+    return sorted([d for d in DISCOVERIES.values() if d.get("plugin_id")==pid],
+                  key=lambda d:d["created"],reverse=True)
+
+def _plugin_view(p):
+    """Public view of a plugin: never leaks the token env name or token value."""
+    v={k:val for k,val in p.items() if k!="token_env"}
+    discs=_plugin_discoveries(p["id"])
+    pub=[d for d in discs if d.get("visibility")=="public"]
+    v["discovery_count"]=len(discs)
+    v["public_discovery_count"]=len(pub)
+    v["has_one_discovery"]=(len(pub)==1)
+    v["discoveries"]=[{"id":d["id"],"title":d["title"],"visibility":d["visibility"]}
+                      for d in discs]
+    return v
+
 @app.route("/api/plugins")
 def list_plugins():
-    return jsonify({"plugins":[p for p in PLUGINS.values() if p.get("public")],"count":len(PLUGINS)})
+    pubs=[_plugin_view(p) for p in PLUGINS.values() if p.get("public")]
+    return jsonify({"plugins":pubs,"count":len(PLUGINS),
+        "public_count":len(pubs),
+        "one_discovery_each":all(v["has_one_discovery"] for v in pubs) if pubs else False})
 
 @app.route("/api/plugins",methods=["POST"])
 def create_plugin():
@@ -475,49 +540,203 @@ def install_plugin(pid):
         "message":f"Installed {p['name']}. Creator earned {fee} TOR."
                  +(f" Auto-paid → {p['tor_wallet'][:20]}…" if paid else "")})
 
+def _verify_plugin(p):
+    """Handshake one plugin, compare its tool count and assert one public discovery."""
+    started=time.time()
+    payload,tools,perr=_probe_plugin(p)
+    expected=_as_int(p.get("tools"))
+    discs=_plugin_discoveries(p["id"])
+    pub=[d for d in discs if d.get("visibility")=="public"]
+    disc=pub[0] if pub else None
+    err_txt=""
+    if isinstance(payload,dict) and payload.get("error"): err_txt=str(payload["error"])
+    elif perr: err_txt=str(perr)
+    handshake=bool(tools) and not err_txt
+    count_ok=bool(tools) and (not expected or tools==expected)
+    disc_ok=(len(pub)==1)
+    checks=[
+        {"name":"MCP handshake","ok":handshake,
+         "detail":("tools=%d in %.1fs"%(tools,time.time()-started)) if handshake
+                  else ("no MCP response"+(": "+err_txt if err_txt else ""))},
+        {"name":"Tool count","ok":count_ok,
+         "detail":("%d live / %s expected"%(tools,expected or "any"))},
+        {"name":"One public discovery","ok":disc_ok,
+         "detail":("%s - %s"%(disc["id"],disc["title"][:90])) if disc
+                  else ("%d public discoveries"%len(pub))},
+    ]
+    return {"ok":all(c["ok"] for c in checks),"id":p["id"],"plugin":p["name"],
+            "url":_mcp_target(p.get("url")),"tools":tools,"expected_tools":expected,
+            "discovery":({"id":disc["id"],"title":disc["title"],
+                          "visibility":disc["visibility"],
+                          "plugin_id":disc.get("plugin_id")} if disc else None),
+            "discovery_count":len(discs),"public_discovery_count":len(pub),
+            "elapsed":round(time.time()-started,2),"checks":checks}
+
+@app.route("/api/plugins/<pid>/verify",methods=["GET","POST"])
+def verify_plugin(pid):
+    s,er,c=_require()
+    if er: return er,c
+    p=PLUGINS.get(pid)
+    if not p: return jsonify({"error":"plugin not found"}),404
+    return jsonify(_verify_plugin(p))
+
+@app.route("/api/plugins/verify",methods=["GET","POST"])
+def verify_all_plugins():
+    """Test every published plugin in one pass: handshake, tool count, one discovery."""
+    s,er,c=_require()
+    if er: return er,c
+    started=time.time()
+    rows=[_verify_plugin(PLUGINS[pid]) for pid in PLUGIN_ORDER if pid in PLUGINS]
+    verified=sum(1 for r in rows if r["ok"])
+    one_each=all(r["public_discovery_count"]==1 for r in rows)
+    return jsonify({"ok":bool(rows) and verified==len(rows) and one_each,
+        "plugins":len(rows),"verified":verified,
+        "public_discoveries":sum(r["public_discovery_count"] for r in rows),
+        "one_discovery_each":one_each,"user":s["user"],
+        "elapsed":round(time.time()-started,2),"results":rows})
+
 # ── seed ──────────────────────────────────────────────────────
+# One published plugin per MCP server and exactly one public discovery per
+# plugin: 4 plugins, 4 discoveries. Endpoints come from the environment so a
+# redeploy can point at a new host without touching the seed data.
+PLUGIN_LOGO=("https://cyan-deep-magpie-676.mypinata.cloud/ipfs/"
+             "bafybeihur4eo7oifxqahw7ze3o6ujvy7ltfmzmfkiq46j33jzwurl2w3ze"
+             "?pinataGatewayToken=fvfdMA6s8XyRJ3C2Lp6_ScBrMLuuvUoo5tKWCGpXCkPdYVsm6mW_TWXlXE9PYi7A")
+PLUGIN_SPECS=[
+    {"id":"plugin_qacc_core","name":"Quantum Agentic Cybernetic Core (Almo 0.1)",
+     "url":MCP_URL+"/mcp","tools":55,"token_env":None,"discovery_id":"disc_qacc_core",
+     "description":"55-tool Almo 0.1 captain MCP by OneNess Technologies: ten specialist "
+                   "agents, Cirq circuit simulation, Ed25519/secp256k1 crypto probes, a "
+                   "Python sandbox, research campaigns and artefacts."},
+    {"id":"plugin_qacb_official","name":"Quantum Agentic Cybernetic Biotech",
+     "url":QACB_URL+"/mcp","tools":30,"token_env":None,"discovery_id":"disc_qacb_biotech",
+     "description":"30-tool biotech research MCP by OneNess Technologies. Hermes agent, "
+                   "DeepSeek Flash, seeded Cirq simulations, seven public databases and a "
+                   "durable Discovery Board."},
+    {"id":"plugin_qacp_power","name":"Quantum Agentic Cybernetic Power (QACP)",
+     "url":QACP_URL+"/mcp","tools":62,"token_env":None,"discovery_id":"disc_qacp_benchmark",
+     "description":"62-tool energy research MCP by OneNess Technologies: Ontario IESO demand, "
+                   "NASA POWER solar/weather, NASA PCoE and Sandia battery evidence, IAEA and "
+                   "NIST reference data, Cirq benchmarks, the Hermes agent and a durable "
+                   "Discovery Board."},
+    {"id":"plugin_qacms_materials","name":"Quantum Agentic Cybernetic Material Science (QACMS)",
+     "url":QACMS_URL+"/mcp","tools":62,"token_env":"QACMS_TOKEN",
+     "discovery_id":"disc_qacms_materials",
+     "description":"62-tool materials science MCP by OneNess Technologies: COD, AFLOW and OQMD "
+                   "crystal data, spglib symmetry, decay-chain and transmutation checks, Cirq "
+                   "benchmarks, skills and a durable Discovery Board."},
+]
+PLUGIN_ORDER=[s["id"] for s in PLUGIN_SPECS]
+
+def _disc(did,pid,title,summary,details,repro,tags,attr,chart):
+    now=time.time()
+    return {"id":did,"plugin_id":pid,"title":title,"summary":summary,"details":details,
+            "reproduction":repro,"tags":tags,"owner":"system","visibility":"public",
+            "attribution":attr,"chart_data":chart,"created":now,"updated":now}
+
+def _seed_discoveries():
+    """Exactly one public discovery per plugin - the record the verifier cites."""
+    return [
+      _disc("disc_qacc_core","plugin_qacc_core",
+        "Ed25519 Seed Recovery via Fault Injection",
+        "QACC reproduced a theoretical fault-injection attack on Ed25519 using synthetic nonce "
+        "bias: 19 of 20 cycles passed Sentinel audit.",
+        "Using 20 deterministic research cycles (random.seed(1000+i) per cycle, os.urandom "
+        "replaced with random.randbytes), the lab demonstrated that biased nonce generation in "
+        "Ed25519 creates recoverable private key material. The Sentinel agent flagged 1 anomaly "
+        "across 20 cycles. All findings are reproducible on the Core plugin.",
+        "1) Call askCaptain with entity 'agent:sentinel' to re-run the fault campaign.\n"
+        "2) runResearchCycles with cycles=20 and a fixed mission string.\n"
+        "3) Set PYTHONHASHSEED=0 for exact bit-for-bit reproduction.\n"
+        "4) Expected: 19 PASS, 1 WARNING from Sentinel.",
+        ["ed25519","fault-injection","cryptography","quantum","nonce-bias"],
+        {"username":"QACC Lab","email":"","social":MCP_URL+"/health"},
+        {"type":"bar","labels":["C1","C2","C3","C4","C5","C6","C7","C8","C9","C10"],
+         "datasets":[{"label":"Confidence Score",
+                      "data":[0.91,0.88,0.95,0.87,0.93,0.90,0.89,0.94,0.86,0.92],
+                      "color":"#38e6ff"}]}),
+      _disc("disc_qacb_biotech","plugin_qacb_official",
+        "QACB biotech plugin verified end to end from inside the QAC Lab (5/5 checks + disc_3f5c196416ea449c)",
+        "The lab proxy drove the plugin through getHealth (30 tools), the hermes-biotech-core "
+        "skill pack, a live Ensembl TP53 lookup (ENSG00000141510), a seeded Bell benchmark with "
+        "an exact 128-shot total and the A/B/C fusion benchmark where every arm reported "
+        "accuracy 1.0 with accuracy + error = 1.",
+        "Discovery Board finding find_5a4e7d5a7963 [reproduced] records the run. Datasets "
+        "imported 4/4 (cellage, drugage, genage_human, genage_models); skill pack "
+        "hermes-biotech-core 1.0.0 with 10 skills active. The public discovery "
+        "disc_3f5c196416ea449c was published from the same session.",
+        "1) POST https://qacb-mcp.onrender.com/mcp tools/call getHealth {}\n"
+        "2) listResearchSkills {} -> hermes-biotech-core with 10 skills\n"
+        "3) lookupPublicDatabase {source:ensembl, query:TP53, limit:1} -> ENSG00000141510\n"
+        "4) runExperiment {kind:cirq_circuit_benchmark, params:{circuit:bell, shots:128}, seed:3}\n"
+        "5) searchDiscoveryBoard {} -> 5 findings, first is find_5a4e7d5a7963 [reproduced]",
+        ["biotech","ensembl","tp53","cirq","reproducibility","discovery-board"],
+        {"username":"OneNess Technologies (QACB MCP)","email":"","social":QACB_URL+"/healthz"},
+        {"type":"bar","labels":["A classical","B +fusion","C +Cirq"],
+         "datasets":[{"label":"accuracy (seed 3)","data":[1.0,1.0,1.0],"color":"#6dff9e"}]}),
+
+      _disc("disc_qacp_benchmark","plugin_qacp_power",
+        "Seeded 3-arm benchmark reproduces exactly on the live QACP server, but the Cirq arm shows no advantage",
+        "Two identical seeded runs on https://qacp-mcp.onrender.com reproduce input hash "
+        "2193cccbd28370af and identical arm scores. The Cirq kernel-fusion arm scored 0.920 test "
+        "MSE against 0.409 for the classical ridge baseline, so no quantum advantage is claimed. "
+        "The same 24-hour profile shows a 51.04% PV-only peak reduction.",
+        "Arguments: samples=80, qubits=3, shots=512, seed=20251201; circuit depth 8, 16 gates, "
+        "56/24 train-test split. Arms (test MSE): classical_baseline 0.409494, "
+        "classical_agent_fusion 0.473792, agent_fusion_cirq 0.920016. Best arm "
+        "classical_baseline; advantage_claimed=false. Repeating the call changes only runtime_s "
+        "and encoding_decoding_s. Encoding and decoding (0.239 s) dominates the fusion runtime, "
+        "which is why a simulator result is not evidence of advantage. Microgrid check: PV-only "
+        "dispatch reduces the 0.96 MW peak to 0.47 MW (51.04%) and unmet energy by 83.86% over "
+        "24 hours.",
+        "1) POST https://qacp-mcp.onrender.com/mcp tools/call run_matched_benchmark with "
+        "samples=80, qubits=3, shots=512, seed=20251201\n"
+        "2) Repeat the call and compare input_hash and arms.\n"
+        "3) Call search_discoveries with query 2193cccbd28370af on the same endpoint to read the "
+        "durable record.",
+        ["quantum","cirq","benchmark","reproducibility","negative-result","microgrid","energy"],
+        {"username":"OneNess Technologies (QACP MCP)","email":"bspgrowtech@gmail.com",
+         "social":QACP_URL+"/healthz"},
+        {"type":"bar","labels":["classical_baseline","classical_agent_fusion","agent_fusion_cirq"],
+         "datasets":[{"label":"test MSE (seed 20251201)","data":[0.409494,0.473792,0.920016],
+                      "color":"#38e6ff"}]}),
+      _disc("disc_qacms_materials","plugin_qacms_materials",
+        "CaF2 symmetry expansion and Sr-90 decay reproduce to 1.7e-9 on QACMS",
+        "COD 1000043 (CaF2) expands from 2 to 12 sites, density 3.1824 g/cm3, spglib space group "
+        "225 (Fm-3m). The Sr-90 -> Y-90 -> Zr-90 matrix exponential matches the analytic Bateman "
+        "solution with a maximum relative error of 1.74e-9. Teleportation returns fidelity "
+        "1.00000031 (std 1.29e-8, 8 gates, depth 6) and the seeded 3-arm benchmark reproduces "
+        "R2 0.9677 / 0.9700 / 0.7903, so no quantum advantage is claimed.",
+        "Provenance classes stay separate: experimental_measurement, published_calculation, "
+        "local_prediction, local_import. COD and OQMD were reachable during verification; AFLOW "
+        "returned a labelled cached snapshot with retrieval date and checksum preserved. The "
+        "plugin's own Discovery Board holds 2 observed records on /var/data.",
+        "1) POST https://qacms-mcp.onrender.com/mcp (Bearer MCP_AUTH_TOKEN) tools/call "
+        "fetch_cod_cif {cod_id:1000043}, then standardize_cell, identify_space_group and "
+        "calculate_density -> 12 sites, SG 225, 3.1824 g/cm3\n"
+        "2) solve_decay_populations for Sr-90 -> Y-90 -> Zr-90 and compare with the analytic "
+        "Bateman solution -> max relative error 1.74e-9\n"
+        "3) simulate_teleportation -> fidelity 1.00000031, 8 gates, depth 6\n"
+        "4) run_fusion_benchmark with seed 42, 30 samples, noise 0.15, 3 repeats -> R2 0.9677 / "
+        "0.9700 / 0.7903\n"
+        "5) search_discoveries {} -> 2 durable records",
+        ["materials","cod","spglib","caf2","nuclear-decay","cirq","reproducibility"],
+        {"username":"OneNess Technologies (QACMS MCP)","email":"","social":QACMS_URL+"/healthz"},
+        {"type":"bar","labels":["A classical","B +fusion","C +Cirq"],
+         "datasets":[{"label":"R2 (seed 42)","data":[0.9677,0.9700,0.7903],"color":"#c05cff"}]}),
+    ]
+
 def _seed():
-    pid="plugin_qacb_official"
-    PLUGINS[pid]={"id":pid,"name":"Quantum Agentic Cybernetic Biotech",
-        "description":"30-tool biotech research MCP by OneNess Technologies. Hermes agent, DeepSeek Flash, seeded Cirq simulations, seven public databases and a durable Discovery Board.",
-        "url":MCP_URL+"/mcp",
-        "logo":"https://cyan-deep-magpie-676.mypinata.cloud/ipfs/bafybeihur4eo7oifxqahw7ze3o6ujvy7ltfmzmfkiq46j33jzwurl2w3ze?pinataGatewayToken=fvfdMA6s8XyRJ3C2Lp6_ScBrMLuuvUoo5tKWCGpXCkPdYVsm6mW_TWXlXE9PYi7A",
-        "public":True,"owner":"system","tor_wallet":"","created":time.time(),"downloads":0,"tor_earned":0.0}
-    PLUGINS["plugin_qacp_power"]={
-        "id":"plugin_qacp_power","name":"Quantum Agentic Cybernetic Power (QACP)",
-        "description":"62-tool energy research MCP by OneNess Technologies: Ontario IESO demand, NASA POWER solar/weather, NASA PCoE and Sandia battery evidence, IAEA and NIST reference data, Cirq benchmarks, the Hermes agent and a durable Discovery Board.",
-        "url":os.environ.get("QACP_URL","https://qacp-mcp.onrender.com").rstrip("/")+"/mcp",
-        "logo":"","public":True,"owner":"system",
-        "tor_wallet":"TOR1os3f7vcw4n3clhd2twdf6rbffvsjxofuonion",
-        "created":time.time(),"downloads":0,"tor_earned":0.0}
-    DISCOVERIES["disc_seed_01"]={
-        "id":"disc_seed_01","title":"Ed25519 Seed Recovery via Fault Injection",
-        "summary":"QACC reproduced a theoretical fault-injection attack on Ed25519 using synthetic nonce bias — 19/20 cycles passed Sentinel audit.",
-        "details":"Using 20 deterministic research cycles (random.seed(1000+i) per cycle, os.urandom replaced with random.randbytes), the lab demonstrated that biased nonce generation in Ed25519 creates recoverable private key material. The Sentinel agent flagged 1 anomaly across 20 cycles. All findings are fully reproducible.",
-        "reproduction":"1. cd D:/ONENESS_QUANTUM_AGENTS_V2\n2. python experiments/qacc_20/campaign.py\n   (requires: numpy, cryptography, python>=3.11)\n3. Set PYTHONHASHSEED=0 for exact bit-for-bit reproduction.\n4. Expected: 19 PASS, 1 WARNING from Sentinel.",
-        "tags":["ed25519","fault-injection","cryptography","quantum","nonce-bias"],
-        "owner":"system","visibility":"public",
-        "attribution":{"username":"QACC Lab","email":"","social":"https://qacc-chatbox.onrender.com"},
-        "chart_data":{"type":"bar","labels":["C1","C2","C3","C4","C5","C6","C7","C8","C9","C10"],
-                      "datasets":[{"label":"Confidence Score",
-                                   "data":[0.91,0.88,0.95,0.87,0.93,0.90,0.89,0.94,0.86,0.92],
-                                   "color":"#38e6ff"}]},
-        "created":time.time(),"updated":time.time()}
-    DISCOVERIES["disc_qacp_benchmark"]={
-        "id":"disc_qacp_benchmark",
-        "title":"Seeded 3-arm benchmark reproduces exactly on the live QACP server, but the Cirq arm shows no advantage",
-        "summary":"Two identical seeded runs on https://qacp-mcp.onrender.com reproduce input hash 2193cccbd28370af and identical arm scores. The Cirq kernel-fusion arm scored 0.920 test MSE against 0.409 for the classical ridge baseline, so no quantum advantage is claimed. The same 24-hour profile shows a 51.04% PV-only peak reduction.",
-        "details":"Arguments: samples=80, qubits=3, shots=512, seed=20251201; circuit depth 8, 16 gates, 56/24 train-test split. Arms (test MSE): classical_baseline 0.409494, classical_agent_fusion 0.473792, agent_fusion_cirq 0.920016. Best arm classical_baseline; advantage_claimed=false. Repeating the call changes only runtime_s and encoding_decoding_s. Encoding and decoding (0.239 s) dominates the fusion runtime, which is why a simulator result is not evidence of advantage. Microgrid check: PV-only dispatch reduces the 0.96 MW peak to 0.47 MW (51.04%) and unmet energy by 83.86% over 24 hours.",
-        "reproduction":"1) POST https://qacp-mcp.onrender.com/mcp with {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"run_matched_benchmark\",\"arguments\":{\"samples\":80,\"qubits\":3,\"shots\":512,\"seed\":20251201}}}\n2) Repeat the call and compare input_hash and arms.\n3) Call search_discoveries with query 2193cccbd28370af on the same endpoint to read the durable record.",
-        "tags":["quantum","cirq","benchmark","reproducibility","negative-result","microgrid","energy"],
-        "owner":"system","visibility":"public",
-        "attribution":{"username":"OneNess Technologies (QACP MCP)","email":"bspgrowtech@gmail.com",
-                       "social":"https://qacp-mcp.onrender.com/healthz"},
-        "chart_data":{"type":"bar",
-                      "labels":["classical_baseline","classical_agent_fusion","agent_fusion_cirq"],
-                      "datasets":[{"label":"test MSE (seed 20251201)","data":[0.409494,0.473792,0.920016],
-                                   "color":"#38e6ff"}]},
-        "created":time.time(),"updated":time.time()}
+    for spec in PLUGIN_SPECS:
+        PLUGINS[spec["id"]]={
+            "id":spec["id"],"name":spec["name"],"description":spec["description"],
+            "url":spec["url"],"logo":PLUGIN_LOGO,"public":True,"owner":"system",
+            "tools":spec["tools"],"token_env":spec["token_env"],
+            "discovery_id":spec["discovery_id"],
+            "tor_wallet":WALLET if spec["id"] in ("plugin_qacc_core","plugin_qacp_power") else "",
+            "created":time.time(),"downloads":0,"tor_earned":0.0}
+    for d in _seed_discoveries():
+        DISCOVERIES[d["id"]]=d
 _seed()
 
 # ── static serve ──────────────────────────────────────────────

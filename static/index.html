@@ -234,9 +234,38 @@ function ctxAction(action){
 async function handleFileSelect(e){const file=e.target.files[0];if(!file)return;const text=await file.text().catch(()=>'[binary]');await post('/api/files',{name:file.name,content:text,type:file.type||'file'});renderFiles();}
 async function handleDrop(e){e.preventDefault();const file=e.dataTransfer.files[0];if(!file)return;const text=await file.text().catch(()=>'[binary]');await post('/api/files',{name:file.name,content:text,type:file.type||'file'});renderFiles();}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function addMsg(role,who,txt){
+let speakingBtn=null;
+function stopSpeech(){
+  try{if(window.speechSynthesis)window.speechSynthesis.cancel()}catch(e){}
+  if(speakingBtn){speakingBtn.textContent='Play';speakingBtn=null}
+}
+function toggleSpeech(btn,txt){
+  if(!('speechSynthesis' in window)){
+    btn.textContent='No TTS';btn.title='This browser has no speechSynthesis support';return;
+  }
+  if(speakingBtn===btn){stopSpeech();return}
+  stopSpeech();
+  const body=String(txt||'').slice(0,4000);
+  if(!body.trim()){btn.textContent='Empty';return}
+  if(!window.speechSynthesis.getVoices().length){
+    // Voices load asynchronously on Chrome; retry once they arrive.
+    window.speechSynthesis.onvoiceschanged=function(){window.speechSynthesis.onvoiceschanged=null;toggleSpeech(btn,txt)};
+  }
+  const u=new SpeechSynthesisUtterance(body);
+  u.lang='en-US';u.rate=1;
+  u.onend=u.onerror=function(){btn.textContent='Play';if(speakingBtn===btn)speakingBtn=null};
+  speakingBtn=btn;btn.textContent='Stop';
+  window.speechSynthesis.speak(u);
+}
+function addMsg(role,who,txt,speak){
   const log=document.getElementById('chatLog');const d=document.createElement('div');d.className='msg '+role;
   d.innerHTML='<div class="who">'+esc(who)+'</div><div style="white-space:pre-wrap;font-size:13px">'+esc(txt)+'</div>';
+  if(speak){
+    const bar=document.createElement('div');bar.style.marginTop='6px';
+    const b=document.createElement('button');b.className='btn-sm';b.textContent='Play';
+    b.onclick=function(){toggleSpeech(b,txt)};
+    bar.appendChild(b);d.appendChild(bar);
+  }
   log.appendChild(d);log.scrollTop=log.scrollHeight;
 }
 document.getElementById('send').onclick=sendMsg;
@@ -259,12 +288,40 @@ async function sendMsg(){
   const txt=d.text||d.reply||d.response||d.error||'(no response)';
   const clean=typeof txt==='string'?txt:JSON.stringify(txt,null,1);
   lastReply=clean;
-  addMsg('ai',d.label||d.agent||who,clean);
+  addMsg('ai',d.label||d.agent||who,clean,true);
   if(d.suggest_discovery)showSuggest();
   if(leftPanel==='sessions')renderSessions();
 }
 function showSuggest(){document.getElementById('discSuggest').style.display='flex'}
 function hideSuggest(){document.getElementById('discSuggest').style.display='none'}
+let recActive=false;
+function startVoice(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const micBtn=document.getElementById('mic');
+  const out=document.getElementById('audioOut');
+  if(!SR){
+    const msg='Voice input needs Chrome or Edge (Web Speech API unavailable in this browser).';
+    if(out)out.textContent=msg;else alert(msg);
+    return;
+  }
+  if(recActive&&window.__rec){try{window.__rec.stop()}catch(e){}recActive=false;
+    if(micBtn)micBtn.style.background='#0a1128';
+    if(out)out.textContent='Stopped.';return}
+  const r=new SR();window.__rec=r;r.lang='en-US';r.interimResults=false;r.maxAlternatives=1;
+  recActive=true;if(micBtn)micBtn.style.background='#123a4a';
+  if(out)out.textContent='Listening... speak now.';
+  r.onresult=function(e){
+    const t=e.results[0][0].transcript;
+    if(out)out.textContent='Heard: '+t;
+    document.getElementById('msg').value=t;
+  };
+  r.onerror=function(e){
+    if(out)out.textContent='Microphone error: '+e.error+(e.error==='not-allowed'?' (allow mic access in the address bar)':'');
+  };
+  r.onend=function(){recActive=false;if(micBtn)micBtn.style.background='#0a1128'};
+  try{r.start()}catch(err){recActive=false;if(out)out.textContent='Microphone error: '+err}
+}
+document.getElementById('mic').onclick=startVoice;
 document.querySelectorAll('.tb').forEach(b=>b.onclick=()=>loadTab(b.dataset.tab));
 async function loadTab(t){
   document.querySelectorAll('.tb').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
@@ -398,14 +455,24 @@ async function submitDiscovery(){
 
 <script>
 function pluginsHTML(list){
-  return '<div style="font-size:11px;color:var(--dim);margin-bottom:6px">'+list.length+' plugin(s) in marketplace</div>'
-  +list.map(p=>'<div class="plugin"><h4>'+p.name+'</h4>'
-    +'<div style="font-size:11px;color:var(--dim);margin-bottom:5px">'+p.description+'</div>'
+  const one=list.filter(p=>p.has_one_discovery).length;
+  return '<div style="font-size:11px;color:var(--dim);margin-bottom:6px">'+list.length
+    +' plugin(s) in marketplace &middot; '+one+'/'+list.length+' with one public discovery</div>'
+    +'<button class="btn" onclick="verifyAllPlugins()">Test all plugins (handshake + discovery)</button>'
+    +'<div id="verifyOut" style="margin:6px 0"></div>'
+    +list.map(p=>'<div class="plugin"><h4>'+esc(p.name)+'</h4>'
+    +'<div style="font-size:11px;color:var(--dim);margin-bottom:5px">'+esc(p.description||'')+'</div>'
+    +'<div style="font-size:10px;color:var(--dim);word-break:break-all;margin-bottom:4px">'+esc(p.url||'')+'</div>'
+    +'<div class="stat"><span>Tools</span><b>'+(p.tools||0)+'</b></div>'
     +'<div class="stat"><span>Downloads</span><b>'+(p.downloads||0)+'</b></div>'
     +'<div class="stat"><span>Earned</span><b>'+(p.tor_earned||0)+' TOR</b></div>'
-    +(p.tor_wallet?'<div style="font-size:10px;color:var(--dim)">Wallet: '+p.tor_wallet.substring(0,24)+'...</div>':'')
-    +(p.url&&p.url.indexOf('qacb-mcp')>=0?'<button class="btn-sm" onclick="loadTab(\'server\');setTimeout(function(){qacbSelfTest(\''+p.url+'\')},150)">Verify plugin</button> ':'')
-    +'<button class="btn" onclick="install(\''+p.id+'\')">Install (creator +0.017 TOR auto-pay)</button></div>').join('')
+    +'<div class="stat"><span>Discovery</span><b style="color:'+(p.has_one_discovery?'var(--gr)':'#ff6b6b')+'">'
+    +(p.public_discovery_count||0)+' public / '+(p.discovery_count||0)+' total</b></div>'
+    +(p.discoveries||[]).map(d=>'<div style="font-size:10px;color:var(--dim)">&bull; '+esc(d.id)+' &mdash; '+esc(d.title)+'</div>').join('')
+    +(p.tor_wallet?'<div style="font-size:10px;color:var(--dim)">Wallet: '+esc(p.tor_wallet.substring(0,24))+'...</div>':'')
+    +'<div id="vp_'+p.id+'" style="margin-top:5px"></div>'
+    +'<button class="btn-sm" onclick="verifyPlugin(\''+p.id+'\')">Verify plugin</button> '
+    +'<button class="btn-sm" onclick="install(\''+p.id+'\')">Install (+0.017 TOR)</button></div>').join('')
   +'<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">Publish Your Plugin</h4>'
   +'<input class="inp" id="pn" placeholder="Plugin name">'
   +'<input class="inp" id="pd" placeholder="Description">'
@@ -413,6 +480,32 @@ function pluginsHTML(list){
   +'<input class="inp" id="pw" placeholder="TOR wallet (receives 0.017 TOR per install)">'
   +'<div style="font-size:10px;color:var(--dim);margin:3px 0 6px">0.017 TOR auto-transferred to your wallet per install. Same wallet that processes subscription fees pays you.</div>'
   +'<button class="btn" onclick="publish()">Publish Plugin</button></div>';
+}
+function verifyRow(r){
+  const color=r.ok?'var(--gr)':'#ff6b6b';
+  return '<div style="font-size:11px;margin:3px 0;color:'+color+'">'
+    +(r.ok?'[PASS] ':'[FAIL] ')+esc(r.plugin||r.id)+' &middot; '+(r.tools||0)+'/'+(r.expected_tools||'?')+' tools'
+    +' <span style="color:var(--dim)">'+esc((r.discovery||{}).id||'no discovery')+'</span>'
+    +(r.checks||[]).map(c=>'<div style="font-size:10px;margin-left:10px;color:'+(c.ok?'var(--gr)':'#ff6b6b')+'">'
+      +(c.ok?'ok':'fail')+' '+esc(c.name)+': '+esc(c.detail)+'</div>').join('')
+    +'</div>';
+}
+async function verifyPlugin(id){
+  const el=document.getElementById('vp_'+id);
+  if(el)el.innerHTML='<div style="font-size:11px;color:var(--dim)">handshaking...</div>';
+  const r=await post('/api/plugins/'+id+'/verify');
+  if(el)el.innerHTML=(r.error?'<div style="font-size:11px;color:#ff6b6b">'+esc(r.error)+'</div>':verifyRow(r));
+}
+async function verifyAllPlugins(){
+  const el=document.getElementById('verifyOut');
+  if(!el)return;
+  el.innerHTML='<div style="font-size:11px;color:var(--dim)">testing all plugins...</div>';
+  const d=await post('/api/plugins/verify');
+  if(!d.results){el.innerHTML='<div style="font-size:11px;color:#ff6b6b">'+esc(JSON.stringify(d))+'</div>';return}
+  el.innerHTML='<div style="font-size:12px;color:'+(d.ok?'var(--gr)':'#ff6b6b')+';margin-bottom:4px">'
+    +d.verified+'/'+d.plugins+' plugins verified &middot; '+d.public_discoveries+' public discoveries &middot; '
+    +'one per plugin: '+(d.one_discovery_each?'yes':'no')+' &middot; '+d.elapsed+'s</div>'
+    +d.results.map(verifyRow).join('');
 }
 async function install(id){const d=await post('/api/plugins/'+id+'/install');alert(d.message||JSON.stringify(d))}
 async function publish(){
@@ -446,15 +539,11 @@ async function qacbSelfTest(url){
 async function probeServer(){const el=document.getElementById('srvOut');el.textContent='pinging...';const d=await post('/api/lab/tool',{tool:'ping'});el.textContent=JSON.stringify(d,null,2)}
 async function probeTool(){const el=document.getElementById('srvOut');el.textContent='running...';const d=await post('/api/lab/tool',{tool:'getHealth'});el.textContent=JSON.stringify(d,null,2)}
 function audioHTML(){return '<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">Voice Input</h4>'
-  +'<button class="btn" onclick="transcribe()">Transcribe (mic)</button>'
+  +'<button class="btn" onclick="startVoice()">Transcribe (mic)</button> '
+  +'<button class="btn-sm" onclick="stopSpeech()">Stop speaking</button>'
+  +'<div style="font-size:10px;color:var(--dim);margin-top:6px">Mic needs Chrome or Edge and microphone permission. Every Almo 0.1 reply in the chat now carries a Play / Stop toggle.</div>'
   +'<div id="audioOut" style="font-size:11px;color:var(--dim);margin-top:8px"></div></div>'}
-async function transcribe(){
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!SR){document.getElementById('audioOut').textContent='Speech API not supported.';return}
-  const r=new SR();r.lang='en-US';document.getElementById('audioOut').textContent='Listening...';
-  r.onresult=e=>{const t=e.results[0][0].transcript;document.getElementById('audioOut').textContent='Heard: '+t;document.getElementById('msg').value=t};
-  r.onerror=e=>document.getElementById('audioOut').textContent='ERR: '+e.error;r.start();
-}
+function transcribe(){startVoice()}
 function init3D(){
   const c=document.getElementById('bg3d');const sc=new THREE.Scene();const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,1000);
   const rr=new THREE.WebGLRenderer({canvas:c,alpha:true});rr.setSize(innerWidth,innerHeight);cam.position.z=8;
