@@ -259,6 +259,63 @@ def lab_tool():
     d=request.get_json(force=True) or {}
     return jsonify(_mcp(str(d.get("tool","ping")),d.get("args") or {}))
 
+# ── hosted plugin self-test (Quantum Agentic Cybernetic Biotech) ─
+def _selftest_step(name:str,tool:str,args:dict,verify) -> dict:
+    """Call one MCP tool through the lab proxy and verdict the payload."""
+    payload=_mcp(tool,args)
+    try:
+        ok,detail=verify(payload if isinstance(payload,dict) else {})
+    except Exception as exc:
+        ok,detail=False,"%s: %s"%(type(exc).__name__,exc)
+    return {"name":name,"tool":tool,"ok":bool(ok),"detail":str(detail)[:300]}
+
+def _verify_health(p):
+    data=p.get("data") or {}
+    ok=bool(p.get("ok")) and data.get("mcp")=="/mcp"
+    return ok,"tools=%s version=%s data_dir=%s"%(data.get("tools"),data.get("version"),data.get("data_dir"))
+
+def _verify_skills(p):
+    data=p.get("data") or {}
+    skills=data.get("skills") or []
+    return (bool(p.get("ok")) and len(skills)>=1),"skills=%d pack=%s v%s"%(len(skills),data.get("pack"),data.get("version"))
+
+def _verify_lookup(p):
+    evidence=p.get("evidence") or []
+    first=(evidence[0] or {}).get("id") if evidence else "-"
+    return (bool(p.get("ok")) and len(evidence)>=1),"evidence=%d first=%s"%(len(evidence),first)
+
+def _verify_experiment(p):
+    data=p.get("data") or {}
+    counts=data.get("counts") or {}
+    total=sum(int(v) for v in counts.values())
+    ok=bool(p.get("ok")) and data.get("shots")==128 and total==128
+    return ok,"shots=%s counts=%s simulated=%s"%(data.get("shots"),counts,data.get("simulated"))
+
+def _verify_board(p):
+    data=p.get("data") or {}
+    return (bool(p.get("ok")) and isinstance(data.get("count"),int)),"findings=%s"%data.get("count")
+
+@app.route("/api/lab/selftest",methods=["GET","POST"])
+def lab_selftest():
+    """Run the hosted MCP plugin checks; requires a lab session."""
+    s,er,c=_require()
+    if er: return er,c
+    started=time.time()
+    checks=[
+        _selftest_step("Health handshake","getHealth",{},_verify_health),
+        _selftest_step("Skill registry","listResearchSkills",{},_verify_skills),
+        _selftest_step("Public evidence lookup","lookupPublicDatabase",
+                       {"source":"ensembl","query":"TP53","limit":1},_verify_lookup),
+        _selftest_step("Seeded Cirq benchmark","runExperiment",
+                       {"kind":"cirq_circuit_benchmark","params":{"circuit":"bell","shots":128},
+                        "seed":3},_verify_experiment),
+        _selftest_step("Discovery Board","searchDiscoveryBoard",{},_verify_board),
+    ]
+    passed=sum(1 for x in checks if x["ok"])
+    return jsonify({"ok":passed==len(checks),"passed":passed,"total":len(checks),
+        "mcp_url":MCP_URL,"user":s["user"],"elapsed":round(time.time()-started,2),
+        "checks":checks})
+
 # ── session history ───────────────────────────────────────────
 @app.route("/api/sessions/history")
 def sessions_history():

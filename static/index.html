@@ -428,7 +428,20 @@ function initCharts(){
 function serverHTML(){return '<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">MCP Server Console</h4>'
   +'<div style="background:#000;border-radius:8px;padding:12px;font-family:monospace;font-size:11px;height:180px;overflow:auto;color:var(--gr)" id="srvOut">ready.</div>'
   +'<button class="btn" onclick="probeServer()" style="margin-top:6px">Ping MCP</button>'
-  +'<button class="btn" onclick="probeTool()">Run getHealth</button></div>'}
+  +'<button class="btn" onclick="probeTool()">Run getHealth</button>'
+  +'<button class="btn" onclick="qacbSelfTest()">Run QACB self-test</button>'
+  +'<div id="selfTestOut" style="margin-top:8px"></div></div>'}
+async function qacbSelfTest(){
+  const el=document.getElementById('selfTestOut');
+  el.innerHTML='<div style="color:var(--dim);font-size:11px">running 5 plugin checks...</div>';
+  const d=await post('/api/lab/selftest',{});
+  if(!d.checks){el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(JSON.stringify(d))+'</div>';return}
+  const head='<div style="font-size:12px;margin-bottom:6px;color:'+(d.ok?'var(--gr)':'#ff6b6b')+'">'
+    +d.passed+'/'+d.total+' checks passed in '+d.elapsed+'s &middot; '+d.mcp_url+'</div>';
+  el.innerHTML=head+d.checks.map(c=>'<div style="font-size:11px;margin:2px 0;color:'+(c.ok?'var(--gr)':'#ff6b6b')+'">'
+    +(c.ok?'[PASS] ':'[FAIL] ')+c.name
+    +' <span style="color:var(--dim)">'+esc(c.detail)+'</span></div>').join('');
+}
 async function probeServer(){const el=document.getElementById('srvOut');el.textContent='pinging...';const d=await post('/api/lab/tool',{tool:'ping'});el.textContent=JSON.stringify(d,null,2)}
 async function probeTool(){const el=document.getElementById('srvOut');el.textContent='running...';const d=await post('/api/lab/tool',{tool:'getHealth'});el.textContent=JSON.stringify(d,null,2)}
 function audioHTML(){return '<div class="card"><h4 style="color:var(--cy);margin-bottom:8px">Voice Input</h4>'
