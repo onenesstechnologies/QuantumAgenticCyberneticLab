@@ -86,6 +86,15 @@ try:
     check('chat persona hypatia', r.get('agent') == 'hypatia' and r.get('label') == 'Hypatia', r.get('label'))
     check('hypatia has content', (r.get('text') or '').strip() != '', (r.get('text') or '')[:80])
 
+    r, s = req('/api/captain', {'message': 'Name the curve order of secp256k1 in one line.'})
+    check('legacy /api/captain answers (no 502)',
+          s == 200 and (r.get('text') or '').strip() != '', (s, (r.get('text') or '')[:90]))
+    check('/api/captain labels Almo 0.1', r.get('label') == 'Almo 0.1', r.get('label'))
+
+    r, s = req('/api/captain', {'objective': 'What is a GHZ state?', 'entity': 'agent:euclid'})
+    check('/api/captain maps objective/entity',
+          s == 200 and r.get('agent') == 'euclid', (s, r.get('agent')))
+
     r, s = req('/api/sessions/history')
     hist = r.get('history', [])
     check('session history >= 5 msgs', len(hist) >= 5, len(hist))

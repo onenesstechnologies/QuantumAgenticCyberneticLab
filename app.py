@@ -199,7 +199,9 @@ def tor_price_route():
 def chat():
     s,er,c=_require()
     if er: return er,c
-    d=request.get_json(force=True) or {}
+    return _chat_core(s,request.get_json(force=True) or {})
+
+def _chat_core(s,d):
     msg=str(d.get("message","")).strip()
     ag=str(d.get("agent") or "almo").lower().strip()
     if ag in ("captain","almo","",None): ag="almo"
@@ -231,6 +233,18 @@ def chat():
                     "role":ROLES.get(ag,"Captain"),"message":msg,"text":reply,
                     "source":source,"ts":time.time(),
                     "suggest_discovery":_suggest_discovery(reply)})
+
+@app.route("/api/captain",methods=["POST"])
+def captain_alias():
+    """Legacy alias: the old tunnel-backed /api/captain now answers through Almo 0.1."""
+    s,er,c=_require()
+    if er: return er,c
+    d=request.get_json(force=True) or {}
+    if not d.get("message") and d.get("objective"): d["message"]=d["objective"]
+    if not d.get("agent") and d.get("entity"):
+        ent=str(d["entity"]).lower().replace("agent:","").strip()
+        if ent: d["agent"]=ent
+    return _chat_core(s,d)
 
 @app.route("/api/lab/health")
 def lab_health():
