@@ -1,0 +1,64 @@
+<script>
+async function renderFiles(){
+  const el=document.getElementById('leftBody');
+  if(!token){el.innerHTML='<div style="color:var(--dim);font-size:12px;padding:12px">Log in to manage files</div>';return}
+  const d=await api('/api/files').catch(()=>({files:[]}));
+  files=d.files||[];
+  const fi=n=>{const e=(n.split('.').pop()||'').toLowerCase();return{py:'PY',json:'JS',csv:'CV',md:'MD',txt:'TX',html:'HT'}[e]||'F';};
+  el.innerHTML='<div class="dropzone" onclick="document.getElementById(\'fileUpload\').click()" ondragover="event.preventDefault()" ondrop="handleDrop(event)">Upload file / drag &amp; drop<br><span style="font-size:10px">txt py json csv md</span></div>'
+  +'<input id="fileUpload" type="file" style="display:none" onchange="handleFileSelect(event)">'
+  +(!files.length?'<div style="color:var(--dim);font-size:12px;padding:8px">No files yet</div>':'')
+  +files.map(f=>'<div class="file-item" id="fi-'+f.id+'">'
+    +'<div class="file-icon" style="font-size:10px;font-weight:700;color:var(--cy)">'+fi(f.name)+'</div>'
+    +'<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+f.name+'</div>'
+    +'<div style="font-size:10px;color:var(--dim)">'+(f.size/1024).toFixed(1)+' KB</div></div>'
+    +'<div style="cursor:pointer;color:var(--dim);padding:4px 6px" onclick="showCtx(event,\''+f.id+'\')">&#8942;</div></div>').join('');
+}
+function showCtx(e,fid){
+  e.preventDefault();e.stopPropagation();ctxTarget=fid;
+  const m=document.getElementById('ctxMenu');m.style.display='block';
+  m.style.left=Math.min(e.clientX,window.innerWidth-160)+'px';
+  m.style.top=Math.min(e.clientY,window.innerHeight-120)+'px';
+}
+document.addEventListener('click',()=>{document.getElementById('ctxMenu').style.display='none'});
+function ctxAction(action){
+  document.getElementById('ctxMenu').style.display='none';
+  const f=files.find(x=>x.id===ctxTarget);if(!f)return;
+  if(action==='download'){const a=document.createElement('a');a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(f.content);a.download=f.name;a.click();}
+  else if(action==='useChat'){document.getElementById('msg').value='[file:'+f.name+']\n'+f.content.substring(0,800);document.getElementById('msg').focus();}
+  else if(action==='delete'){if(confirm('Delete '+f.name+'?'))del('/api/files/'+f.id).then(()=>renderFiles());}
+}
+async function handleFileSelect(e){const file=e.target.files[0];if(!file)return;const text=await file.text().catch(()=>'[binary]');await post('/api/files',{name:file.name,content:text,type:file.type||'file'});renderFiles();}
+async function handleDrop(e){e.preventDefault();const file=e.dataTransfer.files[0];if(!file)return;const text=await file.text().catch(()=>'[binary]');await post('/api/files',{name:file.name,content:text,type:file.type||'file'});renderFiles();}
+function addMsg(role,who,txt){
+  const log=document.getElementById('chatLog');const d=document.createElement('div');d.className='msg '+role;
+  d.innerHTML='<div class="who">'+who+'</div><div style="white-space:pre-wrap;font-size:13px">'+String(txt)+'</div>';
+  log.appendChild(d);log.scrollTop=log.scrollHeight;
+}
+document.getElementById('send').onclick=sendMsg;
+document.getElementById('msg').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey)sendMsg()};
+async function sendMsg(){
+  const m=document.getElementById('msg').value.trim();if(!m)return;
+  if(!token){addMsg('ai','System','Please register to chat.');return}
+  document.getElementById('msg').value='';addMsg('user','YOU',m);hideSuggest();
+  const d=await post('/api/chat',{message:m,agent});
+  const txt=typeof d.response==='string'?d.response:JSON.stringify(d.response,null,1);
+  lastReply=txt;addMsg('ai',d.agent||agent,txt);
+  if(d.suggest_discovery)showSuggest();
+  if(leftPanel==='sessions')renderSessions();
+}
+function showSuggest(){document.getElementById('discSuggest').style.display='flex'}
+function hideSuggest(){document.getElementById('discSuggest').style.display='none'}
+document.querySelectorAll('.tb').forEach(b=>b.onclick=()=>loadTab(b.dataset.tab));
+async function loadTab(t){
+  document.querySelectorAll('.tb').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
+  const b=document.getElementById('tabBody');if(!token&&t!=='sub'){boot();return}
+  if(t==='sub'){const s=await api('/api/subscription');b.innerHTML=subHTML(s)}
+  if(t==='tor'){b.innerHTML=torHTML();refreshTor()}
+  if(t==='disc'){b.innerHTML='<div style="color:var(--dim);padding:8px;font-size:11px">Loading...</div>';renderDiscoveries()}
+  if(t==='plugins'){const p=await api('/api/plugins');b.innerHTML=pluginsHTML(p.plugins||[])}
+  if(t==='charts'){b.innerHTML=chartsHTML();setTimeout(initCharts,50)}
+  if(t==='server'){b.innerHTML=serverHTML()}
+  if(t==='audio'){b.innerHTML=audioHTML()}
+}
+</script>

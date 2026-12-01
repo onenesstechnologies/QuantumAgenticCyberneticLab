@@ -1,0 +1,45 @@
+<script>
+function subHTML(s){return '<div class="card"><h3 class="grad" style="margin-bottom:8px">Subscription</h3>'
+  +'<div class="stat"><span>Price USD</span><b>$'+s.price_usd+'</b></div>'
+  +'<div class="stat"><span>Price TOR</span><b>'+s.price_tor+' TOR</b></div>'
+  +'<div class="stat"><span>TOR/USD</span><b>$'+s.tor_price_usd+'</b></div>'
+  +'<div style="margin:10px 0;font-size:11px;color:var(--dim)">Send '+s.price_tor+' TOR to:</div>'
+  +'<div style="background:#06091a;padding:8px;border-radius:8px;font-size:11px;word-break:break-all;border:1px solid var(--line)">'+s.wallet+'</div>'
+  +'<img src="'+s.wallet_qr+'" style="width:100%;border-radius:10px;margin:8px 0" onerror="this.style.display=\'none\'">'
+  +'<button class="btn" onclick="applyPromo()" style="margin-top:8px">Redeem promo code</button></div>'}
+async function applyPromo(){const c=prompt('Enter promo code:');if(c){const d=await post('/api/auth/promo',{promo:c});alert(d.message||JSON.stringify(d))}}
+let torData=null;
+async function refreshTor(){try{const d=await api('/api/tor/price');if(d&&d.data){torData=d.data;const el=document.getElementById('torPriceInner');if(el)el.innerHTML=torInner()}}catch(e){}}
+function torInner(){const t=torData;if(!t)return '<div style="color:var(--dim)">loading...</div>';
+  return '<div class="stat"><span>Price</span><b>$'+t.price_usd+'</b></div>'
+       +'<div class="stat"><span>24h</span><b>'+(t.change_24h??'-')+'%</b></div>'
+       +'<div class="stat"><span>Mkt cap</span><b>$'+(t.market_cap??'-')+'</b></div>'}
+function torHTML(){return '<div class="card"><h3 class="grad" style="margin-bottom:8px">TOR Coin</h3><div id="torPriceInner">'+torInner()+'</div></div>'
+  +'<div class="card"><b style="color:var(--cy)">Links</b><br><a style="color:var(--gr)" href="https://www.torblockchain.fun" target="_blank">Blockchain</a> | '
+  +'<a style="color:var(--gr)" href="https://www.torwallet.fun" target="_blank">Wallet</a> | '
+  +'<a style="color:var(--gr)" href="https://www.torcoin.fun" target="_blank">Coin</a></div>'}
+async function renderDiscoveries(){
+  const b=document.getElementById('tabBody');
+  const d=await api('/api/discoveries').catch(()=>({discoveries:[]}));
+  allDiscs=d.discoveries||[];
+  const pub=allDiscs.filter(x=>x.visibility==='public');
+  const priv=allDiscs.filter(x=>x.visibility==='private');
+  b.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">'
+    +'<span style="font-size:11px;color:var(--dim)">'+allDiscs.length+' discoveries</span>'
+    +'<button class="btn-sm" onclick="openSaveDisc()">+ New</button></div>'
+    +'<div class="sec-title" style="color:var(--gr)">Public Discovery ('+pub.length+')</div>'
+    +(pub.length?pub.map(discCard).join(''):'<div style="color:var(--dim);font-size:11px;padding:6px">No public discoveries yet</div>')
+    +'<div class="sec-title" style="color:var(--mg);margin-top:8px">Private Discovery ('+priv.length+')</div>'
+    +(priv.length?priv.map(discCard).join(''):'<div style="color:var(--dim);font-size:11px;padding:6px">No private discoveries yet</div>');
+}
+function discCard(d){
+  const tags=(d.tags||[]).slice(0,3).map(t=>'<span class="tag">'+t+'</span>').join('');
+  const badge=d.visibility==='public'?'<span class="disc-badge badge-pub">public</span>':'<span class="disc-badge badge-priv">private</span>';
+  return '<div class="disc-card '+(d.visibility==='public'?'disc-pub':'disc-priv')+'" onclick="openDiscModal(\''+d.id+'\')">'
+    +'<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px"><b style="font-size:12px;color:var(--cy)">'+d.title+'</b>'+badge+'</div>'
+    +'<div style="font-size:11px;color:var(--dim);margin-bottom:5px">'+d.summary.substring(0,90)+(d.summary.length>90?'...':'')+'</div>'
+    +'<div>'+tags+'</div>'
+    +(d.attribution&&d.attribution.username?'<div style="font-size:10px;color:var(--dim);margin-top:4px">by '+d.attribution.username+'</div>':'')
+    +'</div>';
+}
+</script>
