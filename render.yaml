@@ -7,8 +7,20 @@ services:
     envVars:
       - key: PORT
         value: 10000
+      # One endpoint per published MCP plugin. The Lab seeds exactly one plugin
+      # and one public discovery per endpoint.
       - key: MCP_URL
-        value: https://qacc-mcp.onrender.com
+        value: https://qacc-mcp-piw3.onrender.com
+      - key: QACB_URL
+        value: https://qacb-mcp.onrender.com
+      - key: QACP_URL
+        value: https://qacp-mcp.onrender.com
+      - key: QACMS_URL
+        value: https://qacms-mcp.onrender.com
+      # qacms-mcp requires a bearer token; it is read server-side only and is
+      # never returned by /api/plugins.
+      - key: QACMS_TOKEN
+        sync: false
       - key: TOR_API
         value: https://www.torblockchain.fun
       - key: DEEPSEEK_BASE_URL
