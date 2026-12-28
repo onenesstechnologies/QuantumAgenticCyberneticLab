@@ -3,20 +3,32 @@ services:
     name: qacc-chatbox
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --workers 1 --threads 8 --timeout 120
+    # 5 minutes: a bulk experiment (the 20-round campaign, a plugin sweep, a
+    # long tool call) has to finish inside one request.
+    startCommand: gunicorn app:app --workers 1 --threads 8 --timeout 300
     envVars:
       - key: PORT
         value: 10000
+      - key: LAB_BULK_TIMEOUT
+        value: 300
       # One endpoint per published MCP plugin. The Lab seeds exactly one plugin
       # and one public discovery per endpoint.
       - key: MCP_URL
-        value: https://qacc-mcp-piw3.onrender.com
+        value: https://qacc-mcp-nuu0.onrender.com
       - key: QACB_URL
-        value: https://qacb-mcp.onrender.com
+        value: https://qacb-mcp-mg8e.onrender.com
       - key: QACP_URL
-        value: https://qacp-mcp.onrender.com
+        value: https://qacp-mcp-z4hz.onrender.com
       - key: QACMS_URL
-        value: https://qacms-mcp.onrender.com
+        value: https://qacms-mcp-puhw.onrender.com
+      - key: QACCS_URL
+        value: https://qaccs-mcp-mj6j.onrender.com
+      - key: QACD_URL
+        value: https://qacd-mcp-yhvg.onrender.com
+      - key: QVR_URL
+        value: https://quantum-revertic.onrender.com
+      - key: QVAULT_URL
+        value: https://qac-vault-lab.onrender.com
       # qacms-mcp requires a bearer token; it is read server-side only and is
       # never returned by /api/plugins.
       - key: QACMS_TOKEN

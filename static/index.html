@@ -57,6 +57,21 @@ body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans
 .sec-title{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);padding:7px 4px 3px;margin-bottom:3px}
 .dropzone{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--dim);font-size:12px;cursor:pointer;transition:.2s;margin:7px 0}
 .dropzone:hover{border-color:var(--cy);color:var(--cy)}
+#countdown{display:none;align-items:center;gap:8px;font-size:12px;color:var(--cy);
+  background:rgba(56,230,255,.08);border:1px solid var(--cy);border-radius:8px;
+  padding:6px 10px;margin:0 10px 8px;flex-shrink:0}
+#countdown .cd-time{font-family:monospace;font-size:15px;font-weight:700;letter-spacing:.06em}
+#countdown .cd-bar{flex:1;height:5px;background:#06091a;border-radius:3px;overflow:hidden;min-width:60px}
+#countdown .cd-fill{height:100%;background:linear-gradient(90deg,var(--cy),var(--mg));width:100%;transition:width .4s linear}
+#countdown.warn{color:#ffb347;border-color:#ffb347}
+#countdown.warn .cd-fill{background:linear-gradient(90deg,#ffb347,#ff6b6b)}
+#countdown.over{color:#ff6b6b;border-color:#ff6b6b}
+#countdown.over .cd-fill{background:#ff6b6b}
+.artifact{display:flex;align-items:center;gap:8px;margin-top:8px;padding:7px 9px;
+  background:rgba(56,230,255,.07);border:1px solid var(--line);border-radius:9px}
+.artifact img{max-width:260px;max-height:150px;border-radius:7px;border:1px solid var(--line);display:block}
+.artifact .a-name{font-size:11px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-item img.thumb{width:28px;height:28px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
 </style></head><body>
 <canvas id="bg3d"></canvas>
 <div id="ctxMenu">
@@ -99,6 +114,12 @@ body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans
   <div class="panel" style="margin-left:0">
     <div class="hd"><span class="grad">QACC LAB &#8212; Almo 0.1 Captain</span><span id="statusDot" style="color:var(--gr)">&#9679; LIVE</span></div>
     <div class="scroll" id="chatLog" style="flex:1"></div>
+    <div id="countdown">
+      <span id="cdLabel">working</span>
+      <span class="cd-time" id="cdTime">05:00</span>
+      <div class="cd-bar"><div class="cd-fill" id="cdFill"></div></div>
+      <span id="cdNote" style="color:var(--dim)"></span>
+    </div>
     <div id="discSuggest">
       <span style="color:var(--gr)">Almo 0.1 detected a potential discovery!</span>
       <button class="btn-sm" onclick="openSaveDisc()">Save Discovery</button>
@@ -148,17 +169,16 @@ function boot(){
   if(token){renderApp();return}
   document.getElementById('tabBody').innerHTML=`
   <div class="card"><h3 class="grad" style="margin-bottom:8px">Access QACC Lab</h3>
-  <p style="font-size:12px;color:var(--dim);margin-bottom:10px">Private quantum agentic lab. Subscribe with TOR coin or enter promo code.</p>
+  <p style="font-size:12px;color:var(--dim);margin-bottom:10px">Free and public. Create an account with a username and a password - no subscription, no code, no trial clock.</p>
   <input class="inp" id="u" placeholder="username">
   <input class="inp" id="p" type="password" placeholder="password">
-  <input class="inp" id="promo" placeholder="promo code (optional)">
   <button class="btn" onclick="register()">ENTER LAB</button></div>`;
   renderAgents();
 }
 async function register(){
-  const u=document.getElementById('u').value.trim(),p=document.getElementById('p').value.trim(),promo=document.getElementById('promo').value.trim();
+  const u=document.getElementById('u').value.trim(),p=document.getElementById('p').value.trim();
   if(!u||!p){alert('username + password required');return}
-  const d=await post('/api/auth/register',{username:u,password:p,promo});
+  const d=await post('/api/auth/register',{username:u,password:p});
   if(d.token){token=d.token;localStorage.setItem('qacc_token',token);renderApp();addMsg('ai','Almo 0.1',d.message)}
   else alert(JSON.stringify(d));
 }
@@ -208,14 +228,17 @@ async function renderFiles(){
   if(!token){el.innerHTML='<div style="color:var(--dim);font-size:12px;padding:12px">Log in to manage files</div>';return}
   const d=await api('/api/files').catch(()=>({files:[]}));
   files=d.files||[];
-  const fi=n=>{const e=(n.split('.').pop()||'').toLowerCase();return{py:'PY',json:'JS',csv:'CV',md:'MD',txt:'TX',html:'HT'}[e]||'F';};
+  const fi=n=>{const e=(n.split('.').pop()||'').toLowerCase();return{py:'PY',json:'JS',csv:'CV',md:'MD',txt:'TX',html:'HT',png:'PNG'}[e]||'F';};
   el.innerHTML='<div class="dropzone" onclick="document.getElementById(\'fileUpload\').click()" ondragover="event.preventDefault()" ondrop="handleDrop(event)">Upload file / drag &amp; drop<br><span style="font-size:10px">txt py json csv md</span></div>'
   +'<input id="fileUpload" type="file" style="display:none" onchange="handleFileSelect(event)">'
   +(!files.length?'<div style="color:var(--dim);font-size:12px;padding:8px">No files yet</div>':'')
-  +files.map(f=>'<div class="file-item" id="fi-'+f.id+'">'
-    +'<div class="file-icon" style="font-size:10px;font-weight:700;color:var(--cy)">'+fi(f.name)+'</div>'
-    +'<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+f.name+'</div>'
-    +'<div style="font-size:10px;color:var(--dim)">'+(f.size/1024).toFixed(1)+' KB</div></div>'
+  +files.slice().reverse().map(f=>'<div class="file-item" id="fi-'+f.id+'">'
+    +(f.binary&&f.mime&&f.mime.indexOf('image')===0
+        ?'<img class="thumb" src="/api/files/'+f.id+'/download" alt="">'
+        :'<div class="file-icon" style="font-size:10px;font-weight:700;color:var(--cy)">'+fi(f.name)+'</div>')
+    +'<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</div>'
+    +'<div style="font-size:10px;color:var(--dim)">'+(f.size/1024).toFixed(1)+' KB'
+    +(f.source?' &middot; '+esc(f.source):'')+'</div></div>'
     +'<div style="cursor:pointer;color:var(--dim);padding:4px 6px" onclick="showCtx(event,\''+f.id+'\')">&#8942;</div></div>').join('');
 }
 function showCtx(e,fid){
@@ -228,8 +251,23 @@ document.addEventListener('click',()=>{document.getElementById('ctxMenu').style.
 function ctxAction(action){
   document.getElementById('ctxMenu').style.display='none';
   const f=files.find(x=>x.id===ctxTarget);if(!f)return;
-  if(action==='download'){const a=document.createElement('a');a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(f.content);a.download=f.name;a.click();}
-  else if(action==='useChat'){document.getElementById('msg').value='[file:'+f.name+']\n'+f.content.substring(0,800);document.getElementById('msg').focus();}
+  if(action==='download'){
+    if(f.binary){
+      // Binary artefacts (charts, screenshots) are fetched with the session
+      // header, so they cannot be handed to the browser as a plain link.
+      fetch('/api/files/'+f.id+'/download',{headers:{'X-Session-Token':token}})
+        .then(r=>r.blob()).then(b=>{
+          const a=document.createElement('a');
+          a.href=URL.createObjectURL(b);a.download=f.name;a.click();
+          setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+        }).catch(()=>alert('Download failed'));
+    }else{
+      const a=document.createElement('a');
+      a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(f.content||'');
+      a.download=f.name;a.click();
+    }
+  }
+  else if(action==='useChat'){document.getElementById('msg').value='[file:'+f.name+']\n'+String(f.content||'(binary artefact - use Download)').substring(0,800);document.getElementById('msg').focus();}
   else if(action==='delete'){if(confirm('Delete '+f.name+'?'))del('/api/files/'+f.id).then(()=>renderFiles());}
 }
 async function handleFileSelect(e){const file=e.target.files[0];if(!file)return;const text=await file.text().catch(()=>'[binary]');await post('/api/files',{name:file.name,content:text,type:file.type||'file'});renderFiles();}
@@ -282,9 +320,11 @@ async function sendMsg(){
   thinking.innerHTML='<div class="who">'+esc(who==='almo'?'Almo 0.1':who)+'</div><div style="font-size:12px;color:var(--dim)">reasoning...</div>';
   document.getElementById('chatLog').appendChild(thinking);
   document.getElementById('chatLog').scrollTop=1e9;
+  cdStart(300,'reasoning','chat reply');
   let d={};
   try{ d=await post('/api/chat',{message:m,agent:who}); }catch(err){ d={error:String(err)} }
   const tm=document.getElementById('thinkingMsg'); if(tm) tm.remove();
+  cdStop();
   sendBtn.disabled=false;sendBtn.textContent='Send';
   const txt=d.text||d.reply||d.response||d.error||'(no response)';
   const clean=typeof txt==='string'?txt:JSON.stringify(txt,null,1);
@@ -295,6 +335,63 @@ async function sendMsg(){
 }
 function showSuggest(){document.getElementById('discSuggest').style.display='flex'}
 function hideSuggest(){document.getElementById('discSuggest').style.display='none'}
+
+/* ── countdown while the lab is working ─────────────────────── */
+const cdState={timer:null,end:0,total:300,note:''};
+function cdStart(seconds,label,note){
+  const el=document.getElementById('countdown');
+  if(!el)return;
+  cdState.total=cdState.end=Math.max(1,seconds||300);
+  cdState.note=note||'';
+  document.getElementById('cdLabel').textContent=label||'working';
+  document.getElementById('cdNote').textContent=cdState.note;
+  el.classList.remove('warn','over');
+  el.style.display='flex';
+  cdTick();
+  if(cdState.timer)clearInterval(cdState.timer);
+  cdState.timer=setInterval(cdTick,250);
+}
+function cdTick(){
+  const el=document.getElementById('countdown');
+  if(!el)return;
+  const left=Math.max(0,cdState.end-Date.now());
+  const s=Math.ceil(left/1000);
+  document.getElementById('cdTime').textContent=
+    String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+  const pct=Math.max(0,Math.min(100,left/cdState.total*100));
+  document.getElementById('cdFill').style.width=pct+'%';
+  el.classList.toggle('warn',left<=60000&&left>15000);
+  el.classList.toggle('over',left<=15000);
+}
+function cdNote(t){cdState.note=t||'';const n=document.getElementById('cdNote');
+  if(n)n.textContent=cdState.note;}
+function cdStop(){
+  const el=document.getElementById('countdown');
+  if(cdState.timer){clearInterval(cdState.timer);cdState.timer=null}
+  if(el)el.style.display='none';
+}
+
+/* ── charts and screenshots shown in the chat box ────────────── */
+function artifactHtml(arts){
+  if(!arts||!arts.length)return '';
+  return arts.map(a=>'<div class="artifact">'
+    +'<img src="'+a.url+'" alt="'+esc(a.name)+'" onerror="this.style.display=&quot;none&quot;">'
+    +'<div class="a-name">'+esc(a.name)+'</div>'
+    +'<a class="btn-sm" href="'+a.url+'" download="'+esc(a.name)+'">Download</a>'
+    +'</div>').join('');
+}
+async function makeArtifact(title,chart,rows,note){
+  const d=await post('/api/lab/artifact',{title:title,chart:chart||null,
+    rows:rows||null,note:note||''});
+  if(!d.artifacts||!d.artifacts.length)return null;
+  return d;
+}
+function addArtifactBox(arts){
+  const log=document.getElementById('chatLog');
+  const d=document.createElement('div');d.className='msg ai';
+  d.innerHTML='<div class="who">Lab artefacts</div>'+artifactHtml(arts);
+  log.appendChild(d);log.scrollTop=log.scrollHeight;
+}
 let recActive=false;
 function startVoice(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -338,14 +435,16 @@ async function loadTab(t){
 </script>
 
 <script>
-function subHTML(s){return '<div class="card"><h3 class="grad" style="margin-bottom:8px">Subscription</h3>'
-  +'<div class="stat"><span>Price USD</span><b>$'+s.price_usd+'</b></div>'
-  +'<div class="stat"><span>Price TOR</span><b>'+s.price_tor+' TOR</b></div>'
-  +'<div class="stat"><span>TOR/USD</span><b>$'+s.tor_price_usd+'</b></div>'
-  +'<div style="margin:10px 0;font-size:11px;color:var(--dim)">Send '+s.price_tor+' TOR to:</div>'
+function subHTML(s){return '<div class="card"><h3 class="grad" style="margin-bottom:8px">Access</h3>'
+  +'<div class="stat"><span>Subscription</span><b style="color:var(--gr)">Free</b></div>'
+  +'<div class="stat"><span>Account needed</span><b>username + password</b></div>'
+  +'<div class="stat"><span>TOR/USD</span><b>$'+(s.tor_price_usd??'-')+'</b></div>'
+  +'<div style="margin:10px 0;font-size:11px;color:var(--dim)">No paywall. The wallet below is the '
+  +'creator payout wallet: every plugin download pays its creator '
+  +(s.payout_per_download??0.017)+' TOR automatically.</div>'
   +'<div style="background:#06091a;padding:8px;border-radius:8px;font-size:11px;word-break:break-all;border:1px solid var(--line)">'+s.wallet+'</div>'
   +'<img src="'+s.wallet_qr+'" style="width:100%;border-radius:10px;margin:8px 0" onerror="this.style.display=\'none\'">'
-  +'<button class="btn" onclick="applyPromo()" style="margin-top:8px">Redeem promo code</button></div>'}
+  +'</div>'}
 async function applyPromo(){const c=prompt('Enter promo code:');if(c){const d=await post('/api/auth/promo',{promo:c});alert(d.message||JSON.stringify(d))}}
 let torData=null;
 async function refreshTor(){try{const d=await api('/api/tor/price');if(d&&d.data){torData=d.data;const el=document.getElementById('torPriceInner');if(el)el.innerHTML=torInner()}}catch(e){}}
@@ -526,8 +625,39 @@ function serverHTML(){return '<div class="card"><h4 style="color:var(--cy);margi
   +'<button class="btn" onclick="probeTool()">Run getHealth</button>'
   +'<button class="btn" onclick="qacbSelfTest()">Run QACB self-test</button>'
   +'<button class="btn" onclick="qacbAccept()">Acceptance (6 checks)</button>'
-  +'<button class="btn" onclick="qaccStatus()">QACC campaign</button>'
+  +'<button class="btn" onclick="qaccStatus()">QACC config</button>'
+  +'<button class="btn" onclick="runCampaign()">Run 20-round campaign (5 min)</button>'
   +'<div id="selfTestOut" style="margin-top:8px"></div></div>'}
+async function runCampaign(){
+  const el=document.getElementById('selfTestOut');
+  el.innerHTML='<div style="color:var(--dim);font-size:11px">starting the 20-round campaign...</div>';
+  cdStart(300,'campaign','starting');
+  let d={};
+  try{ d=await post('/api/lab/campaign',{live:true}); }catch(e){ d={error:String(e)} }
+  if(!d.job){cdStop();el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(JSON.stringify(d))+'</div>';return}
+  const jid=d.job.id;
+  cdNote('round 0 / 20');
+  const poll=setInterval(async()=>{
+    let j={};
+    try{ j=await get('/api/lab/campaign/'+jid); }catch(e){}
+    if(j.error){clearInterval(poll);cdStop();el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(j.error)+'</div>';return}
+    cdNote('round '+(j.done_rounds||0)+' / '+(j.total_rounds||20));
+    if(j.status==='running')return;
+    clearInterval(poll);cdStop();
+    if(j.status==='error'){el.innerHTML='<div style="color:#ff6b6b;font-size:11px">'+esc(j.error||'failed')+'</div>';return}
+    el.innerHTML='<div style="font-size:12px;color:var(--gr);margin-bottom:6px">campaign done</div>'
+      +'<div style="font-size:11px;color:var(--dim)">rounds '
+      +((j.counts||{}).rounds_completed||0)+' completed, '
+      +((j.counts||{}).rounds_independently_verified||0)+' independently verified</div>'
+      +'<div style="font-size:10px;color:var(--dim);word-break:break-all">digest '+esc(j.verified_hash||'')+'</div>';
+    // Build the chart and the screenshot from the campaign report and show
+    // them in the chat box; they also land in the Files panel.
+    try{
+      const a=await post('/api/lab/campaign/'+jid+'/artifacts',{});
+      if(a.artifacts&&a.artifacts.length){addArtifactBox(a.artifacts);if(leftPanel==='files')renderFiles();}
+    }catch(e){}
+  },1500);
+}
 async function qacbAccept(url){
   const el=document.getElementById('selfTestOut');
   el.innerHTML='<div style="color:var(--dim);font-size:11px">running 6 acceptance checks...</div>';

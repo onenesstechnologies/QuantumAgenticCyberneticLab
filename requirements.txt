@@ -3,3 +3,4 @@ flask-cors>=4.0
 requests>=2.31
 gunicorn>=21.0
 numpy>=1.26
+matplotlib>=3.8

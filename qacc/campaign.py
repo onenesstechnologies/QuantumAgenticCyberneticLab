@@ -103,7 +103,14 @@ def _paired_stats(method_a: str, method_b: str, seeds) -> dict:
     return out
 
 
-def run(out_dir: str, live: bool = True, only: list[int] | None = None) -> dict:
+def run(out_dir: str, live: bool = True, only: list[int] | None = None,
+        progress=None) -> dict:
+    """Run the campaign.
+
+    `progress` is an optional callback called as progress(done, round_id) after
+    each round, so a caller can show a live counter. It can never change the
+    outcome: it is called after the round has already been recorded.
+    """
     os.makedirs(out_dir, exist_ok=True)
     gw = from_env()
     ledger = Ledger(os.path.join(out_dir, "ledger.jsonl"))
@@ -126,6 +133,11 @@ def run(out_dir: str, live: bool = True, only: list[int] | None = None) -> dict:
         rec["attempt"] = idx
         rec["elapsed_s"] = round(time.time() - t0, 2)
         results.append(rec)
+        if progress is not None:
+            try:
+                progress(len(results), fn.__name__)
+            except Exception:  # noqa: BLE001
+                pass
         ledger.append("round_result", {"round": rec.get("round_id"),
                                        "status": rec["status"],
                                        "manifest_sha256": rec.get("manifest_sha256")})

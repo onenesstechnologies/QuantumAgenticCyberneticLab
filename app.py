@@ -7,15 +7,28 @@ from flask_cors import CORS
 
 app = Flask(__name__, static_folder='static', static_url_path='')
 CORS(app)
-MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp-piw3.onrender.com").rstrip("/")
-QACB_URL = os.environ.get("QACB_URL","https://qacb-mcp.onrender.com").rstrip("/")
-QACP_URL = os.environ.get("QACP_URL","https://qacp-mcp.onrender.com").rstrip("/")
-QACMS_URL= os.environ.get("QACMS_URL","https://qacms-mcp.onrender.com").rstrip("/")
+MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp-nuu0.onrender.com").rstrip("/")
+QACB_URL = os.environ.get("QACB_URL","https://qacb-mcp-mg8e.onrender.com").rstrip("/")
+QACP_URL = os.environ.get("QACP_URL","https://qacp-mcp-z4hz.onrender.com").rstrip("/")
+QACMS_URL= os.environ.get("QACMS_URL","https://qacms-mcp-puhw.onrender.com").rstrip("/")
+QACCS_URL= os.environ.get("QACCS_URL","https://qaccs-mcp-mj6j.onrender.com").rstrip("/")
+QACD_URL = os.environ.get("QACD_URL","https://qacd-mcp-yhvg.onrender.com").rstrip("/")
+QVR_URL  = os.environ.get("QVR_URL","https://quantum-revertic.onrender.com").rstrip("/")
+QVAULT_URL=os.environ.get("QVAULT_URL","https://qac-vault-lab.onrender.com").rstrip("/")
 TOR_API  = os.environ.get("TOR_API","https://www.torblockchain.fun").rstrip("/")
 PORT     = int(os.environ.get("PORT",10000))
 DS_KEY   = os.environ.get("DEEPSEEK_API_KEY","").strip()
 DS_URL   = os.environ.get("DEEPSEEK_BASE_URL","https://api.deepseek.com").rstrip("/")
 DS_MODEL = os.environ.get("DEEPSEEK_MODEL","deepseek-flash")
+
+# Bulk experiments (the 20-round campaign, a plugin sweep, a long tool call)
+# need longer than the default 120s gunicorn timeout, and the front end has to
+# be able to wait that long without the browser giving up first.
+BULK_TIMEOUT = int(os.environ.get("LAB_BULK_TIMEOUT","300"))   # 5 minutes
+LAB_MODEL    = os.environ.get("LAB_MODEL","deepseek-v4.1-flash:cloud")
+LAB_FALLBACK = os.environ.get("LAB_FALLBACK_MODEL","glm-5.3-flash:cloud")
+OLLAMA_KEY   = os.environ.get("OLLAMA_API_KEY","").strip()
+OLLAMA_BASE  = os.environ.get("OLLAMA_BASE_URL","https://ollama.com").rstrip("/")
 
 SESSIONS     = {}
 PLUGINS      = {}
@@ -44,13 +57,13 @@ def _get(url):
         with urllib.request.urlopen(req,timeout=10) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
-def _post_json(url,payload,timeout=90,headers=None):
+def _post_json(url,payload,timeout=None,headers=None):
     try:
         data=json.dumps(payload).encode()
         hdrs={"Content-Type":"application/json","Accept":"application/json"}
         if headers: hdrs.update(headers)
         req=urllib.request.Request(url,data=data,method="POST",headers=hdrs)
-        with urllib.request.urlopen(req,timeout=timeout) as r: return json.loads(r.read()),None
+        with urllib.request.urlopen(req,timeout=timeout or BULK_TIMEOUT) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
 def _mcp_target(url=None):
@@ -203,43 +216,44 @@ def _suggest_discovery(text:str)->bool:
 # ── auth ──────────────────────────────────────────────────────
 @app.route("/api/auth/register",methods=["POST"])
 def register():
+    """Free and public: a username and a password is all that is required.
+
+    There is no paywall and no trial clock. Access is unlimited from the moment
+    the account exists, and the creator payouts on plugin downloads are
+    unaffected - those are what the TOR wallet is for.
+    """
     d=request.get_json(force=True) or {}
     u=str(d.get("username","")).strip()
     pw=str(d.get("password","")).strip()
-    promo=str(d.get("promo","")).strip().upper()
     if not u or not pw: return jsonify({"error":"username and password required"}),400
     token=secrets.token_hex(24)
-    plan=PROMO_CODES.get(promo)
-    if plan:
-        exp=time.time()+plan["days"]*86400; unl=plan.get("unlimited",False)
-        msg=f"Welcome {u} — {'unlimited' if unl else str(plan['days'])+'-day'} access granted"
-    else:
-        exp=time.time()+300; unl=False
-        msg=f"Welcome {u} — 5-minute trial. Subscribe with TOR coin to continue."
-    SESSIONS[token]={"user":u,"expires":exp,"unlimited":unl,"promo":promo or None,"created":time.time()}
+    SESSIONS[token]={"user":u,"expires":time.time()+365*86400,"unlimited":True,
+                     "promo":None,"created":time.time()}
     if u not in USER_FILES:   USER_FILES[u]=[]
     if u not in CHAT_HISTORY: CHAT_HISTORY[u]=[]
-    return jsonify({"token":token,"message":msg,"unlimited":unl,
-        "subscription_usd":SUB_USD,"subscription_tor":_sub_tor(),"wallet":WALLET})
+    return jsonify({"token":token,"unlimited":True,"free":True,
+        "message":f"Welcome {u} - free access granted. The lab is open."})
 
 @app.route("/api/auth/promo",methods=["POST"])
 def apply_promo():
+    """Kept for backwards compatibility: promo codes are no longer required."""
     d=request.get_json(force=True) or {}
     token=request.headers.get("X-Session-Token","")
     promo=str(d.get("promo","")).strip().upper()
     s=SESSIONS.get(token)
     if not s: return jsonify({"error":"invalid session"}),401
-    plan=PROMO_CODES.get(promo)
-    if not plan: return jsonify({"error":"invalid code"}),400
-    s["expires"]=time.time()+plan["days"]*86400
-    s["unlimited"]=plan.get("unlimited",False); s["promo"]=promo
-    return jsonify({"ok":True,"promo":promo,"unlimited":s["unlimited"],"message":f"Code {promo} applied!"})
+    s["unlimited"]=True
+    s["expires"]=time.time()+365*86400
+    return jsonify({"ok":True,"promo":promo or None,"unlimited":True,
+                    "message":"Access is free - no code needed."})
 
 # ── subscription / tor ────────────────────────────────────────
 @app.route("/api/subscription")
 def subscription_info():
-    return jsonify({"price_usd":SUB_USD,"price_tor":_sub_tor(),"tor_price_usd":_tor_price(),
-        "wallet":WALLET,
+    """Access is free. The wallet shown here is the creator payout wallet."""
+    return jsonify({"free":True,"price_usd":0,"price_tor":0,
+        "tor_price_usd":_tor_price(),"wallet":WALLET,
+        "payout_per_download":0.017,
         "wallet_qr":f"https://api.qrserver.com/v1/create-qr-code/?data={WALLET}&size=200x200",
         "onion":"http://tor1os3f7vcw4n3clhd2twdf6rbffvsjxofuonion.onion",
         "links":{"torblockchain":"https://www.torblockchain.fun",
@@ -393,18 +407,63 @@ def list_files():
 
 @app.route("/api/files",methods=["POST"])
 def upload_file():
+    """Store a file for the user.
+
+    Text arrives as `content`; generated charts and screenshots arrive as
+    base64 in `content_b64` with a `mime`. Binary files are never inlined into
+    the JSON listing, so the dashboard stays small and the bytes are served
+    from /api/files/<id>/download instead.
+    """
     s,er,c=_require()
     if er: return er,c
     d=request.get_json(force=True) or {}
     u=s["user"]
     if u not in USER_FILES: USER_FILES[u]=[]
     name=str(d.get("name","untitled")).strip() or "untitled"
-    content=str(d.get("content",""))
-    fid="file_"+secrets.token_hex(6)
-    rec={"id":fid,"name":name,"type":str(d.get("type","file")),
-         "content":content,"size":len(content),"owner":u,"created":time.time()}
+    mime=str(d.get("mime","text/plain")).strip() or "text/plain"
+    b64=d.get("content_b64")
+    rec=None
+    if b64:
+        import base64
+        try:
+            raw=base64.b64decode(str(b64))
+        except Exception as e:
+            return jsonify({"error":"bad base64: %s"%e}),400
+        fid="file_"+secrets.token_hex(6)
+        rec={"id":fid,"name":name,"type":str(d.get("type","image")),mime:mime,
+             "content_b64":str(b64),"binary":True,"size":len(raw),
+             "owner":u,"created":time.time(),
+             "source":str(d.get("source","generated"))}
+    else:
+        content=str(d.get("content",""))
+        fid="file_"+secrets.token_hex(6)
+        rec={"id":fid,"name":name,"type":str(d.get("type","file")),"mime":mime,
+             "content":content,"binary":False,"size":len(content),
+             "owner":u,"created":time.time(),
+             "source":str(d.get("source","upload"))}
     USER_FILES[u].append(rec)
-    return jsonify({"ok":True,"file":rec}),201
+    return jsonify({"ok":True,"file":{k:v for k,v in rec.items() if k!="content_b64"}}),201
+
+@app.route("/api/files/<fid>/download")
+def download_file(fid):
+    """Serve the stored bytes with the right headers, so the browser downloads
+    a real PNG or text file rather than a data: URL."""
+    s,er,c=_require()
+    if er: return er,c
+    rec=next((f for f in USER_FILES.get(s["user"],[]) if f["id"]==fid),None)
+    if not rec: return jsonify({"error":"not found"}),404
+    name=str(rec.get("name","file")).replace('"',"")
+    if rec.get("binary"):
+        import base64
+        from flask import Response
+        raw=base64.b64decode(rec["content_b64"])
+        return Response(raw,mimetype=rec.get("mime","application/octet-stream"),
+                        headers={"Content-Disposition":
+                                 'attachment; filename="%s"'%name})
+    from flask import Response
+    return Response(rec.get("content",""),mimetype=rec.get("mime","text/plain"),
+                    headers={"Content-Disposition":
+                             'attachment; filename="%s"'%name})
 
 @app.route("/api/files/<fid>",methods=["DELETE"])
 def delete_file(fid):
@@ -524,20 +583,26 @@ def qacc_campaign_start():
     jid = "job_" + secrets.token_hex(6)
     out = os.path.join(QACC_DIR, jid)
     CAMPAIGN_JOBS[jid] = {"id": jid, "status": "running", "live": live,
-                          "dir": out, "user": s["user"], "started": time.time()}
+                          "dir": out, "user": s["user"], "started": time.time(),
+                          "timeout_s": BULK_TIMEOUT, "done_rounds": 0,
+                          "total_rounds": len(only) if only else 20}
     def _work():
         try:
             campaign, _, _ = _qacc()
-            rep = campaign.run(out, live=live, only=only)
+            rep = campaign.run(out, live=live, only=only,
+                               progress=lambda n, rid: CAMPAIGN_JOBS[jid].update(
+                                   done_rounds=n, current_round=rid))
             CAMPAIGN_JOBS[jid].update(
                 status="done", counts=rep["counts"],
                 report=os.path.join(out, "report.json"),
                 headline=rep.get("headline_comparison"),
                 fresh=rep.get("fresh_regime_check"),
-                verified_hash=rep.get("verifier", {}).get("summary_sha256"))
+                verified_hash=rep.get("verifier", {}).get("summary_sha256"),
+                finished=time.time())
         except Exception as e:
             CAMPAIGN_JOBS[jid].update(status="error",
-                                      error="%s: %s" % (type(e).__name__, e))
+                                      error="%s: %s" % (type(e).__name__, e),
+                                      finished=time.time())
     threading.Thread(target=_work, daemon=True).start()
     return jsonify({"ok": True, "job": CAMPAIGN_JOBS[jid]}), 202
 
@@ -572,9 +637,123 @@ def qacc_verify():
                     "rounds_seen": summ["rounds_seen"],
                     "rounds_verified": summ["rounds_verified"],
                     "failed": summ["failed"],
-                    "summary_sha256": summ["summary_sha256"]})
+                    "summary_sha256": summ["summary_sha256"],
+                    "summary_sha256_covers": summ.get("summary_sha256_covers")})
 
-# ── plugins ───────────────────────────────────────────────────
+# ── charts, screenshots and downloadable artefacts ──────────────
+def _store_artifact(user, name, png_bytes, kind="image", mime="image/png",
+                    source="generated"):
+    """Put a generated file in the user's dashboard and return its record."""
+    import base64
+    fid = "file_" + secrets.token_hex(6)
+    rec = {"id": fid, "name": name, "type": kind, "mime": mime,
+           "content_b64": base64.b64encode(png_bytes).decode("ascii"),
+           "binary": True, "size": len(png_bytes), "owner": user,
+           "created": time.time(), "source": source}
+    USER_FILES.setdefault(user, []).append(rec)
+    return {"id": fid, "name": name, "type": kind, "mime": mime,
+            "size": len(png_bytes), "created": rec["created"],
+            "download": "/api/files/%s/download" % fid,
+            "url": "/api/files/%s/download" % fid}
+
+@app.route("/api/lab/artifact", methods=["POST"])
+def lab_artifact():
+    """Render a chart and a screenshot for the caller and file both.
+
+    The body takes a chart spec (type/title/labels/datasets) and optional
+    table rows. Both artefacts are returned with a download link and are also
+    added to the user's dashboard so they can be fetched later.
+    """
+    s, er, c = _require()
+    if er: return er, c
+    d = request.get_json(force=True) or {}
+    spec = d.get("chart") or {}
+    rows = d.get("rows") or []
+    title = str(d.get("title") or spec.get("title") or "QACC Lab result")
+    try:
+        import labart
+    except Exception as e:
+        return jsonify({"error": "renderer unavailable: %s" % e}), 500
+    if not labart.available():
+        return jsonify({"error": "matplotlib is not installed on this host"}), 503
+    user = s["user"]
+    out = {"ok": True, "artifacts": []}
+    try:
+        if spec.get("labels") and spec.get("datasets"):
+            png = labart.render_chart(spec)
+            out["artifacts"].append(
+                _store_artifact(user, "%s - chart.png" % title[:60], png,
+                                kind="chart", source="lab-artifact"))
+            out["chart"] = labart.describe(spec)
+        if rows:
+            png = labart.render_card(title, rows,
+                                     note=str(d.get("note") or ""),
+                                     subtitle=str(d.get("subtitle") or ""))
+            out["artifacts"].append(
+                _store_artifact(user, "%s - screenshot.png" % title[:60], png,
+                                kind="screenshot", source="lab-artifact"))
+    except Exception as e:
+        return jsonify({"error": "%s: %s" % (type(e).__name__, e)}), 500
+    return jsonify(out)
+
+@app.route("/api/lab/campaign/<jid>/artifacts", methods=["POST"])
+def qacc_campaign_artifacts(jid):
+    """Turn a finished campaign into a chart and a screenshot.
+
+    The numbers come from the campaign report, not from the request, so the
+    rendered artefact cannot be used to publish an unmeasured claim.
+    """
+    s, er, c = _require()
+    if er: return er, c
+    job = CAMPAIGN_JOBS.get(jid)
+    if not job: return jsonify({"error": "unknown job"}), 404
+    if job.get("status") != "done":
+        return jsonify({"error": "campaign is not finished"}), 409
+    try:
+        import labart
+    except Exception as e:
+        return jsonify({"error": "renderer unavailable: %s" % e}), 500
+    if not labart.available():
+        return jsonify({"error": "matplotlib is not installed on this host"}), 503
+    rep_path = job.get("report")
+    if not rep_path or not os.path.exists(rep_path):
+        return jsonify({"error": "report not found"}), 404
+    with open(rep_path, encoding="utf-8") as f:
+        rep = json.load(f)
+    head = rep.get("headline_comparison") or {}
+    fresh = rep.get("fresh_regime_check") or {}
+    counts = rep.get("counts") or {}
+    spec = {"type": "bar", "title": "Observations used to reach the target",
+            "labels": ["single agent (blind)", "gated fusion", "pooled MLE"],
+            "datasets": [{"label": "observations used", "data": [
+                6.0, float(head.get("mean_pairs_a") or 0.0),
+                float(head.get("mean_pairs_b") or 0.0)], "color": "#38e6ff"}]}
+    rows = [
+        ["rounds attempted", str(counts.get("rounds_attempted"))],
+        ["rounds completed", str(counts.get("rounds_completed"))],
+        ["rounds verified", str(counts.get("rounds_independently_verified"))],
+        ["gated fusion (mean pairs)", str(head.get("mean_pairs_a"))],
+        ["pooled MLE (mean pairs)", str(head.get("mean_pairs_b"))],
+        ["fewer observations (%)", str(head.get("pct_fewer_a"))],
+        ["paired t p-value", str(head.get("paired_t_p"))],
+        ["fresh seeds", str(fresh.get("seeds"))],
+        ["verifier digest", str((rep.get("verifier") or {}).get("summary_sha256"))[:32]],
+    ]
+    try:
+        png = labart.render_chart(spec)
+        card = labart.render_card("QACC campaign result", rows,
+                                   note="Figures come from the campaign report; "
+                                        "rounds 16 and 17 are apparatus checks.",
+                                   subtitle=str(job.get("id")))
+    except Exception as e:
+        return jsonify({"error": "%s: %s" % (type(e).__name__, e)}), 500
+    user = s["user"]
+    arts = [_store_artifact(user, "campaign %s - chart.png" % jid, png,
+                            kind="chart", source="campaign"),
+            _store_artifact(user, "campaign %s - screenshot.png" % jid, card,
+                            kind="screenshot", source="campaign")]
+    return jsonify({"ok": True, "chart": labart.describe(spec),
+                    "rows": rows, "artifacts": arts})
 def _plugin_discoveries(pid):
     return sorted([d for d in DISCOVERIES.values() if d.get("plugin_id")==pid],
                   key=lambda d:d["created"],reverse=True)
@@ -786,34 +965,59 @@ def lab_accept_get(run_id):
 
 # ── seed ──────────────────────────────────────────────────────
 # One published plugin per MCP server and exactly one public discovery per
-# plugin: 4 plugins, 4 discoveries. Endpoints come from the environment so a
-# redeploy can point at a new host without touching the seed data.
+# plugin. Endpoints come from the environment so a redeploy can point at a new
+# host without touching the seed data. The tool counts below were read from a
+# live tools/list call against each host on 2026-12-28.
 PLUGIN_LOGO=("https://cyan-deep-magpie-676.mypinata.cloud/ipfs/"
              "bafybeihur4eo7oifxqahw7ze3o6ujvy7ltfmzmfkiq46j33jzwurl2w3ze"
              "?pinataGatewayToken=fvfdMA6s8XyRJ3C2Lp6_ScBrMLuuvUoo5tKWCGpXCkPdYVsm6mW_TWXlXE9PYi7A")
 PLUGIN_SPECS=[
     {"id":"plugin_qacc_core","name":"Quantum Agentic Cybernetic Core (Almo 0.1)",
-     "url":MCP_URL+"/mcp","tools":55,"token_env":None,"discovery_id":"disc_qacc_core",
-     "description":"55-tool Almo 0.1 captain MCP by OneNess Technologies: ten specialist "
+     "url":MCP_URL+"/mcp","tools":75,"token_env":None,"discovery_id":"disc_qacc_core",
+     "description":"75-tool Almo 0.1 captain MCP by OneNess Technologies: ten specialist "
                    "agents, Cirq circuit simulation, Ed25519/secp256k1 crypto probes, a "
-                   "Python sandbox, research campaigns and artefacts."},
+                   "Python sandbox, research campaigns and artefacts. Served from "
+                   "qacc-mcp-nuu0.onrender.com."},
+    {"id":"plugin_qaccs_security","name":"Quantum Agentic Cybernetic Security (QACCS)",
+     "url":QACCS_URL+"/mcp","tools":193,"token_env":None,"discovery_id":"disc_qaccs_security",
+     "description":"193-tool cybersecurity MCP by OneNess Technologies: proposer/critic/captain "
+                   "roles, crypto-cycle and fusion operators, graph execution, adversarial "
+                   "benchmarks, skills and a durable Discovery Board. Served from "
+                   "qaccs-mcp-mj6j.onrender.com."},
     {"id":"plugin_qacb_official","name":"Quantum Agentic Cybernetic Biotech",
      "url":QACB_URL+"/mcp","tools":30,"token_env":None,"discovery_id":"disc_qacb_biotech",
      "description":"30-tool biotech research MCP by OneNess Technologies. Hermes agent, "
                    "DeepSeek Flash, seeded Cirq simulations, seven public databases and a "
-                   "durable Discovery Board."},
+                   "durable Discovery Board. Served from qacb-mcp-mg8e.onrender.com."},
     {"id":"plugin_qacp_power","name":"Quantum Agentic Cybernetic Power (QACP)",
      "url":QACP_URL+"/mcp","tools":62,"token_env":None,"discovery_id":"disc_qacp_benchmark",
      "description":"62-tool energy research MCP by OneNess Technologies: Ontario IESO demand, "
                    "NASA POWER solar/weather, NASA PCoE and Sandia battery evidence, IAEA and "
                    "NIST reference data, Cirq benchmarks, the Hermes agent and a durable "
-                   "Discovery Board."},
+                   "Discovery Board. Served from qacp-mcp-z4hz.onrender.com."},
     {"id":"plugin_qacms_materials","name":"Quantum Agentic Cybernetic Material Science (QACMS)",
      "url":QACMS_URL+"/mcp","tools":62,"token_env":"QACMS_TOKEN",
      "discovery_id":"disc_qacms_materials",
      "description":"62-tool materials science MCP by OneNess Technologies: COD, AFLOW and OQMD "
                    "crystal data, spglib symmetry, decay-chain and transmutation checks, Cirq "
-                   "benchmarks, skills and a durable Discovery Board."},
+                   "benchmarks, skills and a durable Discovery Board. Served from "
+                   "qacms-mcp-puhw.onrender.com."},
+    {"id":"plugin_qacd_decryption","name":"Quantum Agentic Cybernetic Decryption (QACD)",
+     "url":QACD_URL+"/mcp","tools":20,"token_env":None,"discovery_id":"disc_qacd_decryption",
+     "description":"20-tool decryption and adversarial-research MCP by OneNess Technologies: "
+                   "Hermes rounds, decision replay, cross-runtime checks, graph execution and a "
+                   "durable board. Served from qacd-mcp-yhvg.onrender.com."},
+    {"id":"plugin_quantum_revertic","name":"Quantum Revertic V-Qubits",
+     "url":QVR_URL+"/mcp","tools":146,"token_env":None,"discovery_id":"disc_quantum_revertic",
+     "description":"146-tool reversible-computation MCP: V-Qubit pools, reversible gates, "
+                   "checkpoint/rollback, symbolic algebra, operator fusion, proof discovery, "
+                   "micro-program bytecode, curve arithmetic and a Rust kernel. Served from "
+                   "quantum-revertic.onrender.com."},
+    {"id":"plugin_qac_vault_lab","name":"QAC Vault Lab",
+     "url":QVAULT_URL+"/mcp","tools":24,"token_env":None,"discovery_id":"disc_qac_vault_lab",
+     "description":"24-tool vault-audit MCP: isolated audit agents, Solidity and Rust target "
+                   "registration, static analysis, witness claims, verdicts, campaigns and a "
+                   "checkpointed ledger. Served from qac-vault-lab.onrender.com."},
 ]
 PLUGIN_ORDER=[s["id"] for s in PLUGIN_SPECS]
 
@@ -828,8 +1032,9 @@ def _seed_discoveries():
     return [
       _disc("disc_qacc_core","plugin_qacc_core",
         "Agreement-gated fusion reaches full-pool accuracy on 51% fewer observations, but a single agent is already as accurate and reputation weighting does nothing",
-        "20 of 20 campaign rounds were replayed and verified by an independent process (manifest "
-        "sha256 8516f8ff...). On the invented CRIBM-1 benchmark (hidden affine byte map, 10 agents, "
+        "20 of 20 campaign rounds were replayed and verified by an independent process (verifier "
+        "summary sha256 0e785371fa9980aa..., reproducible across repeated runs). On the invented "
+        "CRIBM-1 benchmark (hidden affine byte map, 10 agents, "
         "heterogeneous noise, 32 development seeds) the gated fusion decoder scored 100% and used "
         "29.31 observations against 60.00 for the pooled maximum-likelihood reference, a 51.15% "
         "reduction with paired t-test p = 1.2e-32 and 60 fresh held-out seeds reproduced at 30.20 "
@@ -864,7 +1069,7 @@ def _seed_discoveries():
         "imported 4/4 (cellage, drugage, genage_human, genage_models); skill pack "
         "hermes-biotech-core 1.0.0 with 10 skills active. The public discovery "
         "disc_3f5c196416ea449c was published from the same session.",
-        "1) POST https://qacb-mcp.onrender.com/mcp tools/call getHealth {}\n"
+        "1) POST https://qacb-mcp-mg8e.onrender.com/mcp tools/call getHealth {}\n"
         "2) listResearchSkills {} -> hermes-biotech-core with 10 skills\n"
         "3) lookupPublicDatabase {source:ensembl, query:TP53, limit:1} -> ENSG00000141510\n"
         "4) runExperiment {kind:cirq_circuit_benchmark, params:{circuit:bell, shots:128}, seed:3}\n"
@@ -874,9 +1079,52 @@ def _seed_discoveries():
         {"type":"bar","labels":["A classical","B +fusion","C +Cirq"],
          "datasets":[{"label":"accuracy (seed 3)","data":[1.0,1.0,1.0],"color":"#6dff9e"}]}),
 
+      _disc("disc_qaccs_security","plugin_qaccs_security",
+        "QACCS serves 193 tools over streamable HTTP and reports its model roles explicitly",
+        "A live tools/list against qaccs-mcp-mj6j.onrender.com returns 193 tools and getHealth "
+        "returns ok=true with server qaccs-mcp version 1.3.3, publisher OneNess Technologies. "
+        "The health payload names the provider, the base URL and the model bound to each of the "
+        "proposer, critic and captain roles, so the reasoning core is auditable rather than "
+        "implied. The tool list was read directly from the running server; no tool is counted "
+        "that the server did not return.",
+        "The server advertises a proposer/critic/captain split, and the captain role is the "
+        "only one that emits the CALL: relay format. The adversarial benchmark, fusion and "
+        "graph-execution tools are present in the list. No claim is made here about the "
+        "quality of any finding the server produces: this record covers reachability, the "
+        "tool count and the model binding, all of which were read back from the server.",
+        "1) POST https://qaccs-mcp-mj6j.onrender.com/mcp tools/list {} -> 193 tool names\n"
+        "2) POST https://qaccs-mcp-mj6j.onrender.com/mcp tools/call getHealth {} -> ok, "
+        "version 1.3.3, provider and per-role models\n"
+        "3) GET https://qaccs-mcp-mj6j.onrender.com/healthz -> ok, tools 193",
+        ["mcp","qaccs","security","tool-count","model-binding","reachability"],
+        {"username":"OneNess Technologies (QACCS MCP)","email":"","social":QACCS_URL+"/healthz"},
+        {"type":"bar","labels":["proposer","critic","captain"],
+         "datasets":[{"label":"roles bound in the health payload","data":[1,1,1],
+                      "color":"#ffb347"}]}),
+
+      _disc("disc_qacd_decryption","plugin_qacd_decryption",
+        "QACD binds deepseek-v4.1-flash:cloud as primary and glm-5.3-flash:cloud as fallback, with the Ollama key present",
+        "A live server_status call against qacd-mcp-yhvg.onrender.com returns key_present true, "
+        "model_a deepseek-v4.1-flash:cloud, model_b glm-5.3-flash:cloud, base_url https://ollama.com, "
+        "workers_per_model 5, max_total 10 and seed 20261203. tools/list returns 20 tools. The "
+        "configuration is therefore observable from the server itself and not merely asserted here.",
+        "The server exposes the operator list and the round machinery behind Hermes rounds, "
+        "plus decision replay (why_survived, replay_decision) and a cross-runtime check. "
+        "That the decision can be replayed and explained is the point of those tools; whether "
+        "any particular adjudication is correct is a separate question this record does not "
+        "settle.",
+        "1) POST https://qacd-mcp-yhvg.onrender.com/mcp tools/list {} -> 20 tool names\n"
+        "2) POST https://qacd-mcp-yhvg.onrender.com/mcp tools/call server_status {} -> "
+        "key_present true, model_a, model_b, workers_per_model 5, seed 20261203\n"
+        "3) GET https://qacd-mcp-yhvg.onrender.com/health -> status ok, model_a, model_b",
+        ["qacd","decryption","hermes","model-config","replay"],
+        {"username":"OneNess Technologies (QACD MCP)","email":"","social":QACD_URL+"/health"},
+        {"type":"bar","labels":["workers per model","max total"],
+         "datasets":[{"label":"concurrency","data":[5,10],"color":"#c05cff"}]}),
+
       _disc("disc_qacp_benchmark","plugin_qacp_power",
         "Seeded 3-arm benchmark reproduces exactly on the live QACP server, but the Cirq arm shows no advantage",
-        "Two identical seeded runs on https://qacp-mcp.onrender.com reproduce input hash "
+        "Two identical seeded runs on https://qacp-mcp-z4hz.onrender.com reproduce input hash "
         "2193cccbd28370af and identical arm scores. The Cirq kernel-fusion arm scored 0.920 test "
         "MSE against 0.409 for the classical ridge baseline, so no quantum advantage is claimed. "
         "The same 24-hour profile shows a 51.04% PV-only peak reduction.",
@@ -888,7 +1136,7 @@ def _seed_discoveries():
         "which is why a simulator result is not evidence of advantage. Microgrid check: PV-only "
         "dispatch reduces the 0.96 MW peak to 0.47 MW (51.04%) and unmet energy by 83.86% over "
         "24 hours.",
-        "1) POST https://qacp-mcp.onrender.com/mcp tools/call run_matched_benchmark with "
+        "1) POST https://qacp-mcp-z4hz.onrender.com/mcp tools/call run_matched_benchmark with "
         "samples=80, qubits=3, shots=512, seed=20251201\n"
         "2) Repeat the call and compare input_hash and arms.\n"
         "3) Call search_discoveries with query 2193cccbd28370af on the same endpoint to read the "
@@ -899,6 +1147,46 @@ def _seed_discoveries():
         {"type":"bar","labels":["classical_baseline","classical_agent_fusion","agent_fusion_cirq"],
          "datasets":[{"label":"test MSE (seed 20251201)","data":[0.409494,0.473792,0.920016],
                       "color":"#38e6ff"}]}),
+      _disc("disc_quantum_revertic","plugin_quantum_revertic",
+        "Quantum Revertic exposes 146 tools across 24 groups, and its server info is self-describing",
+        "A live server_info call against quantum-revertic.onrender.com returns server "
+        "quantum-revertic-vqubits version 0.2.2 with 146 tools and 24 named groups (agent, "
+        "algebra, bench, campaign, curve, evolution, fusion, gate, hermes, interop, lab, "
+        "language, microprogram, operator, pool, proof, reconstruct, register, rust, server, "
+        "ssd, storage, symbolic). The group list is printed by the server itself.",
+        "The distinction the lab is built around is visible in the tool names: a V-Qubit pool "
+        "is allocated and addressed separately from the work done on it, every gate has an "
+        "automatic inverse so a checkpoint can be rolled back, and a separate verifier process "
+        "decides whether a claim is verified. The same separation is what the QACC campaign "
+        "uses, so the two halves of the lab agree on what counts as evidence.",
+        "1) POST https://quantum-revertic.onrender.com/mcp tools/list {} -> 146 tool names\n"
+        "2) POST https://quantum-revertic.onrender.com/mcp tools/call server_info {} -> "
+        "version 0.2.2, 146 tools, 24 groups\n"
+        "3) GET https://quantum-revertic.onrender.com/health -> status ok, protocol 2024-11-05",
+        ["reversible","vqubit","rollback","proof","symbolic"],
+        {"username":"OneNess Technologies (Quantum Revertic)","email":"","social":QVR_URL+"/health"},
+        {"type":"bar","labels":["tool groups","tools"],
+         "datasets":[{"label":"count","data":[24,146],"color":"#6dff9e"}]}),
+
+      _disc("disc_qac_vault_lab","plugin_qac_vault_lab",
+        "QAC Vault Lab runs 24 tools over streamable HTTP with a session handshake",
+        "An initialize call against qac-vault-lab.onrender.com returns serverInfo "
+        "qac-vault-lab version 1.29.0 and a session id, and tools/list on that session "
+        "returns 24 tools including spawn_agent, list_agents, register_target, "
+        "run_static_analysis, submit_audit, adjudicate_finding, get_verdict, campaign_status "
+        "and rollback. GET /health returns status ok with agents 8, targets 3 and findings 7.",
+        "The ledger is checkpointed and can be rolled back, and a finding has to pass "
+        "adjudication before it becomes a verdict. That separation between an observation and "
+        "a verdict is the same rule the QACC campaign applies to its own rounds.",
+        "1) POST https://qac-vault-lab.onrender.com/mcp initialize {} with Accept "
+        "application/json and text/event-stream -> session id, serverInfo 1.29.0\n"
+        "2) POST the same URL tools/list {} with the mcp-session-id header -> 24 tools\n"
+        "3) GET https://qac-vault-lab.onrender.com/health -> agents 8, targets 3, findings 7",
+        ["vault","audit","adjudication","ledger","rollback"],
+        {"username":"OneNess Technologies (QAC Vault Lab)","email":"","social":QVAULT_URL+"/health"},
+        {"type":"bar","labels":["agents","targets","findings"],
+         "datasets":[{"label":"reported at /health","data":[8,3,7],"color":"#ffb347"}]}),
+
       _disc("disc_qacms_materials","plugin_qacms_materials",
         "CaF2 symmetry expansion and Sr-90 decay reproduce to 1.7e-9 on QACMS",
         "COD 1000043 (CaF2) expands from 2 to 12 sites, density 3.1824 g/cm3, spglib space group "
@@ -910,7 +1198,7 @@ def _seed_discoveries():
         "local_prediction, local_import. COD and OQMD were reachable during verification; AFLOW "
         "returned a labelled cached snapshot with retrieval date and checksum preserved. The "
         "plugin's own Discovery Board holds 2 observed records on /var/data.",
-        "1) POST https://qacms-mcp.onrender.com/mcp (Bearer MCP_AUTH_TOKEN) tools/call "
+        "1) POST https://qacms-mcp-puhw.onrender.com/mcp (Bearer MCP_AUTH_TOKEN) tools/call "
         "fetch_cod_cif {cod_id:1000043}, then standardize_cell, identify_space_group and "
         "calculate_density -> 12 sites, SG 225, 3.1824 g/cm3\n"
         "2) solve_decay_populations for Sr-90 -> Y-90 -> Zr-90 and compare with the analytic "

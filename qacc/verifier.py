@@ -125,6 +125,47 @@ def verify_round(round_dir: str) -> dict:
             "elapsed_s": round(time.time() - started, 3)}
 
 
+def _canonical(summary: dict) -> dict:
+    """The part of a summary that a re-run must reproduce byte for byte.
+
+    Wall-clock stamps and elapsed times are excluded on purpose: they describe
+    the run, not the evidence, so a second verification of the same artefacts
+    has to yield the same digest. Anything that could carry a machine-specific
+    path is excluded for the same reason.
+    """
+    verdicts = []
+    for v in summary.get("verdicts", []):
+        verdicts.append({
+            "round_id": v.get("round_id"),
+            "verified": bool(v.get("verified")),
+            "problems": list(v.get("problems") or []),
+            "manifest_sha256": v.get("manifest_sha256"),
+            "replay_kind": v.get("replay_kind"),
+            "n_replays": v.get("n_replays"),
+            "replay_digest": v.get("replay_digest"),
+        })
+    return {
+        "rounds_seen": summary.get("rounds_seen"),
+        "rounds_verified": summary.get("rounds_verified"),
+        "rounds_failed": summary.get("rounds_failed"),
+        "verified_round_ids": list(summary.get("verified_round_ids") or []),
+        "failed": [{"round": f.get("round"), "problems": list(f.get("problems") or [])}
+                   for f in (summary.get("failed") or [])],
+        "verifier": summary.get("verifier"),
+        "verdicts": verdicts,
+    }
+
+
+def summary_digest(summary: dict) -> str:
+    """SHA-256 over the reproducible projection of a summary.
+
+    Two verifications of the same campaign directory produce the same value,
+    so the digest can be published and checked by a third party.
+    """
+    blob = json.dumps(_canonical(summary), sort_keys=True, separators=(",", ":"))
+    return sha256_bytes(blob.encode())
+
+
 def verify_campaign(campaign_dir: str) -> dict:
     rounds = sorted(d for d in os.listdir(campaign_dir)
                     if os.path.isdir(os.path.join(campaign_dir, d))
@@ -149,8 +190,12 @@ def verify_campaign(campaign_dir: str) -> dict:
         "checked_unix": round(time.time(), 3),
         "verdicts": verdicts,
     }
-    blob = json.dumps(summary, sort_keys=True, separators=(",", ":"))
-    summary["summary_sha256"] = sha256_bytes(blob.encode())
+    summary["summary_sha256"] = summary_digest(summary)
+    summary["summary_sha256_covers"] = (
+        "rounds_seen/verified/failed, verified_round_ids, per-round problems, "
+        "manifest_sha256, replay kind, replay count and replay digest. "
+        "Wall-clock stamps, elapsed times and filesystem paths are excluded, "
+        "so re-verifying the same artefacts reproduces this digest.")
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, sort_keys=True)
     return summary
