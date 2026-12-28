@@ -52,7 +52,11 @@ Check 'plugin publish' ([bool]$np.plugin.id) $np.error
 $pl = Invoke-RestMethod -Uri "$base/api/plugins" -TimeoutSec 60
 Check 'plugin public listed' (@($pl.plugins | Where-Object { $_.name -eq 'live-plugin' }).Count -ge 1) $pl.plugins.Count
 $inst = Invoke-RestMethod -Uri "$base/api/plugins/$($np.plugin.id)/install" -Method Post -Headers $H -TimeoutSec 60
-Check 'plugin install + 0.017 TOR payout' ($inst.paid -eq $true -and $inst.downloads -eq 1) $inst.message
+# 'TORlivewallet123' is not a real TOR address: the payout must be refused
+# and the refusal reported.  The old code answered paid=True here without
+# moving any money.
+Check 'plugin install counts the download' ($inst.ok -eq $true -and $inst.downloads -eq 1) $inst.message
+Check 'plugin install refuses to pay an invalid wallet' ($inst.paid -eq $false -and [bool]$inst.payout_error) $inst.payout_error
 
 # --- homepage ---
 $html = (Invoke-WebRequest -Uri "$base/" -UseBasicParsing -TimeoutSec 60).Content

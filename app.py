@@ -5,6 +5,9 @@ import json, os, time, secrets, threading, urllib.request
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 
+from qacc.mcpclient import MCPClient, probe
+from qacc import payout
+
 app = Flask(__name__, static_folder='static', static_url_path='')
 CORS(app)
 MCP_URL  = os.environ.get("MCP_URL","https://qacc-mcp-nuu0.onrender.com").rstrip("/")
@@ -29,6 +32,11 @@ LAB_MODEL    = os.environ.get("LAB_MODEL","deepseek-v4.1-flash:cloud")
 LAB_FALLBACK = os.environ.get("LAB_FALLBACK_MODEL","glm-5.3-flash:cloud")
 OLLAMA_KEY   = os.environ.get("OLLAMA_API_KEY","").strip()
 OLLAMA_BASE  = os.environ.get("OLLAMA_BASE_URL","https://ollama.com").rstrip("/")
+
+# An MCP handshake is a real network round trip against a Render service.
+# Eight plugins are probed in one pass, so this has to outlast a cold
+# start on the far side without holding a worker thread forever.
+MCP_TIMEOUT  = int(os.environ.get("LAB_MCP_TIMEOUT","45"))
 
 SESSIONS     = {}
 PLUGINS      = {}
@@ -66,6 +74,11 @@ def _post_json(url,payload,timeout=None,headers=None):
         with urllib.request.urlopen(req,timeout=timeout or BULK_TIMEOUT) as r: return json.loads(r.read()),None
     except Exception as e: return None,str(e)
 
+def _mcp_client(url=None,token_env=None):
+    """A client for one MCP server, with the plugin's bearer token if it has one."""
+    tok=os.environ.get(token_env,"").strip() if token_env else ""
+    return MCPClient(_mcp_target(url),token=tok or None,timeout=MCP_TIMEOUT)
+
 def _mcp_target(url=None):
     """Resolve a plugin endpoint, defaulting to the lab-configured MCP_URL."""
     target=(url or MCP_URL or "").rstrip("/")
@@ -75,30 +88,20 @@ def _mcp_target(url=None):
         target+="/mcp"
     return target
 
-def _plugin_headers(token_env):
-    """Per-plugin bearer token, read server-side so it never reaches the browser."""
-    if not token_env: return {}
-    tok=os.environ.get(token_env,"").strip()
-    return {"Authorization":"Bearer "+tok} if tok else {}
-
 def _mcp(tool,args=None,url=None,token_env=None):
     """Call a tool and return its payload (already unwrapped from the MCP envelope)."""
-    r,e=_post_json(_mcp_target(url),{"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":tool,"arguments":args or {}}},headers=_plugin_headers(token_env))
-    if e: return {"error":e,"source":"mcp"}
-    if "error" in r: return {"error":r["error"],"source":"mcp"}
-    res=r.get("result",r)
-    c=res.get("content") if isinstance(res,dict) else None
-    if isinstance(c,list):
-        txt="".join(x.get("text","") for x in c if isinstance(x,dict))
-        try: return json.loads(txt)
-        except Exception: return {"text":txt}
-    if isinstance(res,dict) and isinstance(res.get("structuredContent"),dict):
-        return res["structuredContent"]
-    return res
+    client=_mcp_client(url,token_env)
+    payload,err=client.call(tool,args or {})
+    if err: return {"error":err,"source":"mcp"}
+    return payload
 
 # ── plugin probing ───────────────────────────────────────────
-HEALTH_TOOLS=("getHealth","get_server_info","ping")
+# The tool count comes from the server's own ``tools/list``, never from a
+# health payload.  The eight servers disagree about what a health payload
+# contains -- Quantum Revertic publishes no count at all and QAC Vault
+# Lab has no health tool -- so guessing a health tool name is exactly
+# what produced the false "0 tools" failures.  ``tools/list`` is the one
+# answer every server gives and the only one that means "tool count".
 
 def _as_int(v):
     if isinstance(v,bool): return 0
@@ -106,29 +109,24 @@ def _as_int(v):
     if isinstance(v,str) and v.strip().isdigit(): return int(v.strip())
     return 0
 
-def _tools_count(payload):
-    """Tool count from any of the four plugin health envelopes."""
-    if not isinstance(payload,dict): return 0
-    nodes=[payload]
-    if isinstance(payload.get("data"),dict): nodes.insert(0,payload["data"])
-    if isinstance(payload.get("values"),dict): nodes.insert(0,payload["values"])
-    for node in nodes:
-        for k in ("tools","tool_count","tools_count","tools_registered"):
-            n=_as_int(node.get(k))
-            if n: return n
-    return 0
-
 def _probe_plugin(p):
-    """Handshake with one published plugin. Returns (payload, tools, error)."""
-    last=None
-    for tool in HEALTH_TOOLS:
-        payload=_mcp(tool,{},url=p.get("url"),token_env=p.get("token_env"))
-        last=payload
-        if isinstance(payload,dict) and payload.get("error"): continue
-        n=_tools_count(payload)
-        if n: return payload,n,None
-    if isinstance(last,dict) and last.get("error"): return last,0,str(last["error"])
-    return last,0,"no health payload"
+    """Handshake with one published plugin.
+
+    Returns the probe's own record: ``tools`` is the count the server
+    itself published, ``stage`` says how far the probe got and ``error``
+    is a string when it did not get all the way through.  A sick server
+    yields an error string, never an exception, so one dead plugin
+    cannot take the Lab down.
+    """
+    url=_mcp_target(p.get("url"))
+    token_env=p.get("token_env")
+    tok=os.environ.get(token_env,"").strip() if token_env else ""
+    try:
+        return probe(url,token=tok or None,timeout=MCP_TIMEOUT)
+    except Exception as exc:                       # noqa: BLE001
+        return {"ok":False,"stage":"handshake","tools":0,"tool_names":[],
+                "health_tool":None,"payload":None,"server_info":{},
+                "error":"%s: %s"%(type(exc).__name__,exc),"elapsed":0.0}
 
 def _tor_price():
     d,_=_get(TOR_API+"/api/market/tor")
@@ -149,13 +147,58 @@ def _require():
     if not s: return None,jsonify({"error":"unauthorized"}),401
     return s,None,None
 
-def _tor_payout(to_wallet:str, amount:float):
-    """Best-effort automated TOR payout from lab wallet to creator wallet."""
-    try:
-        _post_json(TOR_API+"/api/transfer",
-                   {"from":WALLET,"to":to_wallet,"amount":amount,"currency":"TOR"})
-    except Exception:
-        pass
+def _tor_payout(to_wallet:str, amount:float, note:str=""):
+    """Pay a plugin creator from the Lab's payout wallet.
+
+    Returns (paid, receipt, error).  The transfer is signed with the
+    payout wallet's key, which arrives as a Render secret and is never
+    committed.  A payout that could not be signed or submitted reports
+    the failure instead of claiming the money moved.
+    """
+    receipt,err=payout.pay_safe(to_wallet,amount,note)
+    if err: return False,None,err
+    return True,receipt,None
+
+def _tool_error(bad):
+    """Read how a refused tool call came back, and whether it came back at all.
+
+    The eight servers disagree about the shape of a refusal, and acceptance
+    has to read every shape or it scores a correctly handled refusal as a
+    failure:
+
+      * a JSON-RPC ``error`` object  -- the call was refused at the protocol;
+      * ``result.isError = true``    -- QAC Vault Lab runs the call and flags it;
+      * ``result.content[0].text`` holding ``{"error": "unknown tool: ..."}``
+        -- QACC answers 200 with no ``isError`` at all.
+
+    A transport failure is *not* a handled refusal: ``_rpc`` reports one as
+    a string under ``error``, and scoring that as handled would let a dead
+    server pass the check.
+    """
+    bad = bad if isinstance(bad, dict) else {}
+    transport_error = isinstance(bad.get("error"), str)
+    jsonrpc_error = isinstance(bad.get("error"), dict)
+    res = bad.get("result")
+    is_error_flag = bool(isinstance(res, dict) and res.get("isError"))
+    text = ""
+    if isinstance(res, dict) and isinstance(res.get("content"), list):
+        text = " ".join(x.get("text", "") for x in res["content"]
+                        if isinstance(x, dict)).strip()
+    content_error = False
+    if text:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            content_error = bool(parsed.get("error"))
+        else:
+            low = text.lower()
+            content_error = ("unknown tool" in low) or ("error" in low)
+    handled = (not transport_error) and (jsonrpc_error or is_error_flag or content_error)
+    return {"handled": handled, "transport_error": transport_error,
+            "jsonrpc_error": jsonrpc_error, "isError": is_error_flag,
+            "content_error": content_error, "text": text}
 
 def _extract_text(result) -> str:
     """Pull clean human-readable text out of any tool payload shape."""
@@ -368,11 +411,18 @@ def _verify_board(p):
 
 @app.route("/api/lab/selftest",methods=["GET","POST"])
 def lab_selftest():
-    """Run the hosted MCP plugin checks; requires a lab session."""
+    """Run the hosted MCP plugin checks; requires a lab session.
+
+    The five checks name QACB's own tools (``listResearchSkills``,
+    ``lookupPublicDatabase``, ``runExperiment``, ``searchDiscoveryBoard``),
+    so an unaddressed call goes to QACB.  Defaulting to the Lab's own
+    ``MCP_URL`` instead would silently check QACC against another server's
+    tool names and report failures that say nothing about either server.
+    """
     s,er,c=_require()
     if er: return er,c
     body=request.get_json(silent=True) or {}
-    url=str(body.get("url") or request.args.get("url","")).strip()
+    url=str(body.get("url") or request.args.get("url","")).strip() or QACB_URL
     started=time.time()
     checks=[
         _selftest_step("Health handshake","getHealth",{},_verify_health,url),
@@ -785,47 +835,80 @@ def create_plugin():
     name=str(d.get("name","")).strip()
     if not name: return jsonify({"error":"name required"}),400
     pid="plugin_"+secrets.token_hex(6)
+    wallet=str(d.get("tor_wallet","")).strip()
     PLUGINS[pid]={"id":pid,"name":name,"description":str(d.get("description","")),
         "url":str(d.get("url","")),"logo":str(d.get("logo","")),
         "public":bool(d.get("public",False)),"owner":s["user"],
-        "tor_wallet":str(d.get("tor_wallet","")).strip(),
+        "tor_wallet":wallet,
         "created":time.time(),"downloads":0,"tor_earned":0.0}
+    # The publish is not rejected for a bad wallet -- the plugin is still
+    # published -- but the creator is told the address will not be paid,
+    # rather than discovering it at install time.
+    PLUGINS[pid]["wallet_valid"]=(not wallet) or payout.is_valid_address(wallet)
     return jsonify({"ok":True,"plugin":PLUGINS[pid]}),201
 
 @app.route("/api/plugins/<pid>/install",methods=["POST"])
 def install_plugin(pid):
+    """Install a plugin and pay its creator.
+
+    The install always succeeds and the download is always counted.  The
+    payout is reported separately and honestly: ``paid`` is true only when
+    a signed transfer was accepted by the chain, and ``payout_error``
+    says why it was not.  A creator whose payout failed is not told the
+    money arrived.
+    """
     s,er,c=_require()
     if er: return er,c
     p=PLUGINS.get(pid)
     if not p: return jsonify({"error":"plugin not found"}),404
     fee=0.017
-    p["downloads"]+=1; p["tor_earned"]=round(p.get("tor_earned",0)+fee,6)
+    p["downloads"]+=1
+    wallet=str(p.get("tor_wallet") or "").strip()
     paid=False
-    if p.get("tor_wallet"):
-        _tor_payout(p["tor_wallet"],fee); paid=True
+    receipt=None
+    payout_error=None
+    if wallet:
+        paid,receipt,payout_error=_tor_payout(
+            wallet,fee,"plugin install: %s"%p["name"])
+        if paid: p["tor_earned"]=round(p.get("tor_earned",0)+fee,6)
+    message="Installed %s."%p["name"]
+    if paid:
+        message+=" Creator earned %s TOR (txid %s)."%(fee,(receipt or {}).get("txid"))
+    elif wallet:
+        message+=" Creator payout failed: %s"%(payout_error or "unknown error")
+    else:
+        message+=" No creator wallet on this plugin, so there was nothing to pay."
     return jsonify({"ok":True,"plugin":p["name"],"downloads":p["downloads"],
-        "url":p.get("url",""),"paid":paid,
-        "message":f"Installed {p['name']}. Creator earned {fee} TOR."
-                 +(f" Auto-paid → {p['tor_wallet'][:20]}…" if paid else "")})
+        "url":p.get("url",""),"paid":paid,"fee_tor":fee,
+        "tor_earned":p.get("tor_earned",0.0),
+        "payout_error":payout_error,"txid":(receipt or {}).get("txid"),
+        "message":message})
 
 def _verify_plugin(p):
-    """Handshake one plugin, compare its tool count and assert one public discovery."""
+    """Handshake one plugin, compare its tool count and assert one public discovery.
+
+    The verdict is built from what the server actually said.  A probe
+    that failed at the transport, at ``tools/list`` or at the status call
+    is reported at that stage, so a dead server is not confused with a
+    server whose tool count moved.
+    """
     started=time.time()
-    payload,tools,perr=_probe_plugin(p)
+    result=_probe_plugin(p)
+    tools=_as_int(result.get("tools"))
     expected=_as_int(p.get("tools"))
+    stage=str(result.get("stage") or "")
+    err_txt=str(result.get("error") or "")
     discs=_plugin_discoveries(p["id"])
     pub=[d for d in discs if d.get("visibility")=="public"]
     disc=pub[0] if pub else None
-    err_txt=""
-    if isinstance(payload,dict) and payload.get("error"): err_txt=str(payload["error"])
-    elif perr: err_txt=str(perr)
-    handshake=bool(tools) and not err_txt
+    handshake=(stage=="ok") and bool(tools)
     count_ok=bool(tools) and (not expected or tools==expected)
     disc_ok=(len(pub)==1)
     checks=[
         {"name":"MCP handshake","ok":handshake,
-         "detail":("tools=%d in %.1fs"%(tools,time.time()-started)) if handshake
-                  else ("no MCP response"+(": "+err_txt if err_txt else ""))},
+         "detail":("tools=%d via %s in %.1fs"%(tools,result.get("health_tool") or "tools/list",
+                                              time.time()-started)) if handshake
+                  else ("%s failed"%stage + (": "+err_txt if err_txt else ""))},
         {"name":"Tool count","ok":count_ok,
          "detail":("%d live / %s expected"%(tools,expected or "any"))},
         {"name":"One public discovery","ok":disc_ok,
@@ -834,6 +917,7 @@ def _verify_plugin(p):
     ]
     return {"ok":all(c["ok"] for c in checks),"id":p["id"],"plugin":p["name"],
             "url":_mcp_target(p.get("url")),"tools":tools,"expected_tools":expected,
+            "stage":stage,"health_tool":result.get("health_tool"),
             "discovery":({"id":disc["id"],"title":disc["title"],
                           "visibility":disc["visibility"],
                           "plugin_id":disc.get("plugin_id")} if disc else None),
@@ -884,20 +968,32 @@ def withdrawn_list():
     return jsonify({"withdrawn": WITHDRAWN, "count": len(WITHDRAWN)})
 
 def _rpc(method, params, url=""):
-    """Raw JSON-RPC so acceptance can inspect the envelope, not just the payload."""
-    r, e = _post_json(_mcp_target(url),
-                      {"jsonrpc": "2.0", "id": 1, "method": method,
-                       "params": params or {}})
-    return {"error": e} if e else r
+    """Raw JSON-RPC so acceptance can inspect the envelope, not just the payload.
+
+    It goes through the MCP client so the handshake, the session header
+    and the SSE ``Accept`` header are all present: a server that demands
+    a session answers an envelope request exactly as it answers a tool
+    call, and the acceptance checks are looking at real evidence.
+    """
+    client=_mcp_client(url)
+    obj,err=client.envelope(method,params or {},req_id=1)
+    return {"error":err} if err else obj
 
 @app.route("/api/lab/accept", methods=["POST"])
 def lab_accept():
     """Six checks: start, tool list, valid call, schema-valid result, invalid
-    call handled, evidence persisted. Records a Lab run id and the build id."""
+    call handled, evidence persisted. Records a Lab run id and the build id.
+
+    The valid-call and evidence checks name QACB's own tools
+    (``runExperiment``, ``recordFinding``, ``searchDiscoveryBoard``), so an
+    unaddressed run goes to QACB.  Point it at another server with ``url``
+    and the checks that server cannot answer are reported as failed rather
+    than quietly passed.
+    """
     s, er, c = _require()
     if er: return er, c
     d = request.get_json(force=True) or {}
-    url = str(d.get("url") or "").strip()
+    url = str(d.get("url") or "").strip() or QACB_URL
     checks = []
     def add(name, ok, detail):
         checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:280]})
@@ -926,15 +1022,11 @@ def lab_accept():
         "keys=%s" % sorted(list(data.keys()))[:8])
 
     bad = _rpc("tools/call", {"name": "definitely_not_a_tool", "arguments": {}}, url)
-    res = bad.get("result") if isinstance(bad, dict) else None
-    is_err = bool(bad.get("error")) or bool(isinstance(res, dict) and res.get("isError"))
-    txt = ""
-    if isinstance(res, dict) and isinstance(res.get("content"), list):
-        txt = " ".join(x.get("text", "") for x in res["content"] if isinstance(x, dict))
-    add("invalid_request_handled", is_err,
-        "jsonrpc_error=%s isError=%s text=%s"
-        % (bool(bad.get("error")), isinstance(res, dict) and res.get("isError"),
-           txt[:120]))
+    refusal = _tool_error(bad)
+    add("invalid_request_handled", refusal["handled"],
+        "jsonrpc_error=%s isError=%s content_error=%s transport_error=%s text=%s"
+        % (refusal["jsonrpc_error"], refusal["isError"], refusal["content_error"],
+           refusal["transport_error"], refusal["text"][:100]))
 
     ev = None
     if "recordFinding" in tools:
@@ -1220,7 +1312,7 @@ def _seed():
             "url":spec["url"],"logo":PLUGIN_LOGO,"public":True,"owner":"system",
             "tools":spec["tools"],"token_env":spec["token_env"],
             "discovery_id":spec["discovery_id"],
-            "tor_wallet":WALLET if spec["id"] in ("plugin_qacc_core","plugin_qacp_power") else "",
+            "tor_wallet":WALLET,
             "created":time.time(),"downloads":0,"tor_earned":0.0}
     for d in _seed_discoveries():
         DISCOVERIES[d["id"]]=d

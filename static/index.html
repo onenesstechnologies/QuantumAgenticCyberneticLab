@@ -607,7 +607,14 @@ async function verifyAllPlugins(){
     +'one per plugin: '+(d.one_discovery_each?'yes':'no')+' &middot; '+d.elapsed+'s</div>'
     +d.results.map(verifyRow).join('');
 }
-async function install(id){const d=await post('/api/plugins/'+id+'/install');alert(d.message||JSON.stringify(d))}
+async function install(id){
+  const d=await post('/api/plugins/'+id+'/install');
+  let msg=d.message||JSON.stringify(d);
+  if(d.paid) msg+='\n\nTransaction '+d.txid+' is on the chain.';
+  else if(d.payout_error) msg+='\n\nThe creator was NOT paid: '+d.payout_error;
+  alert(msg);
+  await loadTab('plugins');
+}
 async function publish(){
   const d=await post('/api/plugins',{name:document.getElementById('pn').value,description:document.getElementById('pd').value,url:document.getElementById('pu').value,tor_wallet:document.getElementById('pw').value,public:true});
   if(d.ok){alert('Plugin published! 0.017 TOR per install goes to your wallet automatically.');loadTab('plugins')}else alert(JSON.stringify(d));

@@ -135,7 +135,13 @@ try:
           any(p.get('tor_wallet') == 'TORwallet123' for p in pl), 'checking tor_wallet round-trip')
     if pid:
         r, s = req('/api/plugins/' + pid + '/install', {})
-        check('plugin install + TOR payout', s == 200 and r.get('paid') is True and r.get('downloads') == 1, r)
+        # 'TORwallet123' is not a real TOR address, so the payout must be
+        # refused and the refusal must be reported.  The old code answered
+        # paid=True here without moving any money.
+        check('plugin install counts the download',
+              s == 200 and r.get('ok') is True and r.get('downloads') == 1, r)
+        check('plugin install refuses to pay an invalid wallet',
+              r.get('paid') is False and bool(r.get('payout_error')), r)
 
     r, s = req('/api/subscription', auth=False)
     check('subscription price/tor', s == 200 and 'price_tor' in r, {k: r.get(k) for k in ('price_usd', 'price_tor')})

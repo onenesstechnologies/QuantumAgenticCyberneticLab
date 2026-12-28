@@ -35,6 +35,13 @@ services:
         sync: false
       - key: TOR_API
         value: https://www.torblockchain.fun
+      # The wallet that pays plugin creators 0.017 TOR per install.  The
+      # secret key is a Render secret and is never committed: the file
+      # that holds it lives outside every repository.
+      - key: TOR_PAYOUT_ADDRESS
+        value: TOR1tkmyxm3thdhdshgsjm2cvxqwxuyp6atdonion
+      - key: TOR_PAYOUT_SECRET_KEY
+        sync: false
       - key: DEEPSEEK_BASE_URL
         value: https://api.deepseek.com
       - key: DEEPSEEK_MODEL

@@ -4,3 +4,7 @@ requests>=2.31
 gunicorn>=21.0
 numpy>=1.26
 matplotlib>=3.8
+# Signing the plugin-install payout transfer (Ed25519) and the chain's
+# base58 addresses.  The key itself is a Render secret, not a file.
+base58>=5.0
+cryptography>=42.0
