@@ -1,0 +1,125 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QACC Lab - Documentation</title>
+<meta name="description" content="QACC Lab documentation: eight MCP plugins, the install-and-pay path, the REST API and the honest limits.">
+<style>
+:root{--bg:#04060f;--card:rgba(16,22,44,.78);--line:rgba(90,140,255,.28);--cy:#38e6ff;--mg:#c05cff;--gr:#6dff9e;--txt:#d8e6ff;--dim:#7d8db8}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;line-height:1.62;padding:32px 20px 80px}
+.wrap{max-width:940px;margin:0 auto}
+a{color:var(--cy);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:30px;letter-spacing:.01em;margin-bottom:6px}
+h2{font-size:18px;color:var(--cy);margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:14px;color:var(--mg);margin:18px 0 6px}
+.grad{background:linear-gradient(90deg,var(--cy),var(--mg));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lede{color:var(--dim);font-size:14px;margin-bottom:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:12px 0}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+code{background:#0a1128;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--gr)}
+pre{background:#0a1128;border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;color:var(--txt);margin:8px 0}
+pre code{background:none;border:none;padding:0;color:inherit}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin:8px 0}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--cy);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+td.n{font-family:ui-monospace,Consolas,monospace;color:var(--gr);white-space:nowrap}
+.warn{border-color:rgba(255,180,90,.45)}
+.warn h3{color:#ffb347}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
+.toc a{font-size:12px;border:1px solid var(--line);border-radius:20px;padding:3px 12px;color:var(--dim)}
+.toc a:hover{color:var(--cy);border-color:var(--cy)}
+.back{font-size:12px;color:var(--dim)}
+ul{margin:8px 0 0 20px;font-size:13.5px}
+</style>
+</head><body><div class="wrap">
+
+<p class="back"><a href="/">&larr; back to the dashboard</a></p>
+<h1 class="grad">QACC Lab documentation</h1>
+<p class="lede">Almo 0.1 - a chat box, a plugin marketplace and eight independent MCP servers, on one origin. This page documents what the deployment actually does, including where it stops.</p>
+
+<div class="toc">
+  <a href="#plugins">The eight plugins</a>
+  <a href="#install">Install and pay</a>
+  <a href="#verify">Verification</a>
+  <a href="#api">REST API</a>
+  <a href="#transport">MCP transport</a>
+  <a href="#limits">Honest limits</a>
+</div>
+
+<h2 id="plugins">The eight plugins</h2>
+<p class="lede">Every plugin is its own Render service speaking MCP over Streamable HTTP. The tool count is read from the server's own <code>tools/list</code>; no count here is copied out of a health payload.</p>
+<table>
+<tr><th>Plugin</th><th>Tools</th><th>Endpoint</th></tr>
+<tr><td>Quantum Agentic Cybernetic Core (Almo 0.1)</td><td class="n">75</td><td class="n">qacc-mcp-nuu0.onrender.com/mcp</td></tr>
+<tr><td>Quantum Agentic Cybernetic Security (QACCS)</td><td class="n">193</td><td class="n">qaccs-mcp-mj6j.onrender.com/mcp</td></tr>
+<tr><td>Quantum Agentic Cybernetic Biotech</td><td class="n">30</td><td class="n">qacb-mcp-mg8e.onrender.com/mcp</td></tr>
+<tr><td>Quantum Agentic Cybernetic Power (QACP)</td><td class="n">62</td><td class="n">qacp-mcp-z4hz.onrender.com/mcp</td></tr>
+<tr><td>Quantum Agentic Cybernetic Material Science (QACMS)</td><td class="n">62</td><td class="n">qacms-mcp-puhw.onrender.com/mcp</td></tr>
+<tr><td>Quantum Agentic Cybernetic Decryption (QACD)</td><td class="n">20</td><td class="n">qacd-mcp-yhvg.onrender.com/mcp</td></tr>
+<tr><td>Quantum Revertic V-Qubits</td><td class="n">146</td><td class="n">quantum-revertic.onrender.com/mcp</td></tr>
+<tr><td>QAC Vault Lab</td><td class="n">24</td><td class="n">qac-vault-lab.onrender.com/mcp</td></tr>
+</table>
+<p class="lede">The path matters. A POST to the bare host is answered <code>404 {"error":"not found"}</code> by the Core and <code>405 Method Not Allowed</code> by the others; only <code>/mcp</code> runs the handshake. The Lab appends <code>/mcp</code> in <code>_mcp_target()</code>, so a stored endpoint without the path cannot silently break every plugin.</p>
+
+
+<h2 id="install">Install and pay</h2>
+<p class="lede">"Install (+0.017 TOR)" moves 0.017 TOR from the Lab's payout wallet to the plugin creator's wallet, on chain, at install time. Installing is public: the platform pays, so the person installing needs no account.</p>
+<pre><code>POST /api/plugins/&lt;id&gt;/install
+
+{
+  "ok": true,
+  "plugin": "Quantum Agentic Cybernetic Core (Almo 0.1)",
+  "downloads": 4,
+  "url": "https://qacc-mcp-nuu0.onrender.com",
+  "paid": true,
+  "fee_tor": 0.017,
+  "tor_earned": 0.068,
+  "payout_error": null,
+  "txid": "&lt;txid&gt;",
+  "message": "Installed ... Creator earned 0.017 TOR (txid ...)."
+}</code></pre>
+<p class="lede"><code>paid</code> is a claim; the balance is the proof. A payout that cannot be signed or submitted comes back <code>paid:false</code> with <code>payout_error</code> naming the reason, and the creator is never told the money arrived. The Lab's own check suite asserts the creator's balance actually moved by the fee.</p>
+
+<h2 id="verify">Verification</h2>
+<p class="lede">"Verify all" handshakes each plugin, reads its tool count from <code>tools/list</code>, and asserts at least one public discovery. A failure is reported at the stage it happened - <code>handshake</code>, <code>tools/list</code> or <code>status</code> - so a dead server is never confused with a server whose tool count moved.</p>
+
+
+<h2 id="api">REST API</h2>
+<table>
+<tr><th>Route</th><th>What it does</th></tr>
+<tr><td class="n">POST /api/auth/register</td><td>Create an account. Public and free.</td></tr>
+<tr><td class="n">POST /api/chat</td><td>Talk to an agent. Needs <code>X-Session-Token</code>.</td></tr>
+<tr><td class="n">GET /api/plugins</td><td>The marketplace. Public.</td></tr>
+<tr><td class="n">POST /api/plugins</td><td>Publish a plugin with a creator wallet. Needs a session.</td></tr>
+<tr><td class="n">POST /api/plugins/&lt;id&gt;/install</td><td>Install and pay the creator. Public.</td></tr>
+<tr><td class="n">GET /api/plugins/verify</td><td>Handshake and count every plugin.</td></tr>
+<tr><td class="n">POST /api/lab/tool</td><td>Call one tool on one MCP server.</td></tr>
+<tr><td class="n">GET /api/discoveries</td><td>Public discoveries, one per plugin.</td></tr>
+<tr><td class="n">GET /api/lab/health</td><td>Liveness and the configured endpoints.</td></tr>
+<tr><td class="n">GET /docs</td><td>This page.</td></tr>
+</table>
+
+<h2 id="transport">MCP transport</h2>
+<p class="lede">Two details decide whether a server answers at all, and both were wrong in the Lab's first probe:</p>
+<ul>
+<li>the client must send <code>Accept: application/json, text/event-stream</code>. QAC Vault Lab answers <code>406 Not Acceptable</code> to <code>application/json</code> alone.</li>
+<li>the client must run <code>initialize</code> and carry the returned <code>mcp-session-id</code> on later requests. QAC Vault Lab answers <code>400 Missing session ID</code> without it.</li>
+</ul>
+<p class="lede" style="margin-top:10px">Three of the eight servers are sessionless. They answer <code>initialize</code> without handing back a session id, which is a legitimate answer and not a failure.</p>
+
+<h2 id="limits">Honest limits</h2>
+<div class="card warn">
+<h3>Payouts need a funded payout wallet</h3>
+<p class="lede">A transfer needs the sending account to exist on the chain and hold at least the amount plus the fee. The node answers <code>GET /api/account/&lt;addr&gt;</code> with <code>NOT_FOUND</code> for an address it has never seen, and such an address has no nonce to sign with. When the Lab's payout wallet is unfunded, every install reports <code>paid:false</code> and names that reason instead of inventing a transaction id.</p>
+<p class="lede">Fix: send TOR to the payout address from a funded wallet once. After that, each install pays 0.017 TOR by itself.</p>
+</div>
+<div class="card">
+<h3>Sessions live in memory</h3>
+<p class="lede">A restart or a deploy clears every session, so an old token stops working. Public routes - the marketplace, install, this page - keep working regardless.</p>
+</div>
+<div class="card">
+<h3>State lives in memory</h3>
+<p class="lede">Plugins, discoveries and chat history are held in process. They survive a request, not a restart, unless <code>LAB_DATA_DIR</code> is set and the volume is attached.</p>
+</div>
+
+<p class="back" style="margin-top:34px"><a href="/">&larr; back to the dashboard</a></p>
+</div></body></html>

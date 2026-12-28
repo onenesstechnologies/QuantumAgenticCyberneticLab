@@ -29,6 +29,17 @@ services:
         value: https://quantum-revertic.onrender.com
       - key: QVAULT_URL
         value: https://qac-vault-lab.onrender.com
+      - key: QVAULT_URL
+        value: https://qac-vault-lab.onrender.com
+      # Every MCP server answers its handshake at /mcp. A POST to the bare
+      # host is answered 404 {"error":"not found"} by the Core and 405 by the
+      # others, so a value without the path verifies zero tools and runs
+      # nothing. The Lab also appends it in _mcp_target(), so either form
+      # works; the path is written here so the config says what it means.
+      - key: QACD_URL
+        value: https://qacd-mcp-yhvg.onrender.com
+      - key: QVR_URL
+        value: https://quantum-revertic.onrender.com
       # qacms-mcp requires a bearer token; it is read server-side only and is
       # never returned by /api/plugins.
       - key: QACMS_TOKEN

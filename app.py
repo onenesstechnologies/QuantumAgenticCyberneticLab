@@ -857,8 +857,13 @@ def install_plugin(pid):
     says why it was not.  A creator whose payout failed is not told the
     money arrived.
     """
-    s,er,c=_require()
-    if er: return er,c
+    # Installing is a public action.  The platform pays the creator, so the
+    # person downloading needs no account of their own.  This used to call
+    # ``_require()``, and the Lab keeps its sessions in memory: after any
+    # restart or deploy every token was gone, so the Install button answered
+    # 401, the page threw the user back to the login form and the plugin was
+    # never installed and never ran.  Nothing in this route reads the
+    # session, so nothing here needs one.
     p=PLUGINS.get(pid)
     if not p: return jsonify({"error":"plugin not found"}),404
     fee=0.017
@@ -1330,6 +1335,24 @@ def _seed():
 _seed()
 
 # ── static serve ──────────────────────────────────────────────
+# ── docs ──────────────────────────────────────────────────────
+# This page has to be an explicit literal route.  ``static_url_path=''``
+# makes Flask register its own ``/<path:filename>`` rule when the app is
+# built, and that rule is matched before the catch-all below, so a request
+# for ``/docs`` went to the static handler, found no ``static/docs`` file
+# and answered 404 -- the catch-all that would have served index.html never
+# ran.  A literal rule outranks the path converter, so ``/docs`` resolves.
+@app.route("/docs")
+def docs():
+    """The documentation page, served as a real page and not a 404."""
+    page=os.path.join(app.static_folder,"docs.html")
+    if os.path.exists(page):
+        return send_from_directory(app.static_folder,"docs.html")
+    return ("<!DOCTYPE html><title>QACC Lab docs</title>"
+            "<h1>QACC Lab</h1><p>Documentation is not installed on this "
+            "deployment. See <a href=\"/\">the dashboard</a>.</p>"),200,{
+            "Content-Type":"text/html; charset=utf-8"}
+
 @app.route("/",defaults={"path":""})
 @app.route("/<path:path>")
 def serve(path):

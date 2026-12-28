@@ -169,7 +169,19 @@ def balance(address: str) -> Optional[float]:
 
 
 def _nonce(address: str) -> int:
-    data = (_get("/api/account/" + address).get("data") or {})
+    try:
+        data = (_get("/api/account/" + address).get("data") or {})
+    except PayoutError as exc:
+        # The node answers 404 for an address it has never seen.  That is not
+        # a broken route: it means the payout wallet has never been funded,
+        # so the chain holds no record of it and it has no nonce to sign
+        # with.  Naming that is more useful than repeating "HTTP 404".
+        if "404" in str(exc):
+            raise PayoutError(
+                "the payout wallet %s is not known to the chain, so it holds "
+                "no TOR and cannot send: fund it once from a funded wallet and "
+                "every install pays again" % address) from exc
+        raise
     try:
         return int(data["nonce"])
     except (KeyError, TypeError, ValueError) as exc:

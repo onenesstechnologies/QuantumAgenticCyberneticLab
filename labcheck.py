@@ -89,6 +89,24 @@ def call(base, path, method="GET", token=None, body=None, timeout=300):
         return 0, {"_error": "%s: %s" % (type(exc).__name__, exc)}
 
 
+def get_html(base, path, timeout=60):
+    """Fetch a page and return (status, text) without assuming JSON.
+
+    The JSON helper cannot read an HTML page -- it would report 200 with an
+    empty body, which is the kind of silent pass this suite exists to
+    avoid.
+    """
+    request = urllib.request.Request(base + path,
+                                     headers={"Accept": "text/html"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001 - reported as a failure
+        return 0, "%s: %s" % (type(exc).__name__, exc)
+
+
 def serve(app, port):
     server = wsgiref.simple_server.make_server("127.0.0.1", port, app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -110,6 +128,27 @@ def withdraw(base, token, pid):
         return False
     status, body = call(base, "/api/plugins/%s" % pid, "DELETE", token=token)
     return status == 200 and body.get("ok") is True
+
+
+def check_docs(base):
+    """``/docs`` answers 200 with its own content.
+
+    The page returned 404 because ``static_url_path=''`` makes Flask
+    register its own ``/<path:filename>`` rule before the catch-all, so the
+    request matched the static handler, found no ``static/docs`` file and
+    was refused -- the catch-all never ran.  Nothing in this suite looked
+    at the page, which is why the regression shipped.
+
+    A bare 200 is not enough either: the catch-all serves index.html for
+    any unknown path, so "200" alone cannot tell a docs page from the
+    dashboard.  The check demands the page's own text.
+    """
+    print("\n1b. the documentation page")
+    status, page = get_html(base, "/docs")
+    check("/docs answers 200", status == 200, "HTTP %s" % status)
+    check("/docs is the docs page, not the dashboard",
+          "QACC Lab documentation" in page and "Install and pay" in page,
+          "%d bytes" % len(page))
 
 
 def check_session(base):
@@ -303,6 +342,7 @@ def check_acceptance(base, token, qacc_url):
 
 def check_common(base):
     """Everything that needs nothing but the HTTP API."""
+    check_docs(base)
     token = check_session(base)
     plugins = check_plugins(base)
     check_verify_all(base, token)

@@ -112,7 +112,7 @@ body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans
     <div class="scroll" id="leftBody"></div>
   </div>
   <div class="panel" style="margin-left:0">
-    <div class="hd"><span class="grad">QACC LAB &#8212; Almo 0.1 Captain</span><span id="statusDot" style="color:var(--gr)">&#9679; LIVE</span></div>
+    <div class="hd"><span class="grad">QACC LAB &#8212; Almo 0.1 Captain</span><span style="display:flex;gap:10px;align-items:center"><a href="/docs" style="color:var(--cy);font-size:11px;text-decoration:none">DOCS</a><span id="statusDot" style="color:var(--gr)">&#9679; LIVE</span></span></div>
     <div class="scroll" id="chatLog" style="flex:1"></div>
     <div id="countdown">
       <span id="cdLabel">working</span>
@@ -155,7 +155,12 @@ let charts={},allDiscs=[],files=[];
 async function api(path,opts={}){
   const r=await fetch(path,{headers:{'Content-Type':'application/json','X-Session-Token':token,...(opts.headers||{})},...opts});
   const d=await r.json().catch(()=>({}));
-  if(r.status===401){token='';localStorage.removeItem('qacc_token');boot();throw new Error('unauthorized')}
+  // A 401 means the Lab forgot this session -- it keeps them in memory, so a
+  // restart or a deploy clears them.  Re-render the login form, but hand the
+  // refusal back to the caller instead of throwing: a thrown error used to
+  // escape install() before its alert ran, so the button did nothing at all
+  // and the reason never reached the user.
+  if(r.status===401){token='';localStorage.removeItem('qacc_token');boot();return {error:'unauthorized',status:401}}
   return d;
 }
 function post(path,body){return api(path,{method:'POST',body:JSON.stringify(body)})}
@@ -609,9 +614,11 @@ async function verifyAllPlugins(){
 }
 async function install(id){
   const d=await post('/api/plugins/'+id+'/install');
+  if(d.status===401){alert('The Lab restarted and forgot your session. Log in again, then press Install - the install itself needs no account.');return}
   let msg=d.message||JSON.stringify(d);
-  if(d.paid) msg+='\n\nTransaction '+d.txid+' is on the chain.';
+  if(d.paid) msg+='\n\nTransaction '+d.txid+' is on the chain.\nCreators paid so far: '+(d.tor_earned||0)+' TOR.';
   else if(d.payout_error) msg+='\n\nThe creator was NOT paid: '+d.payout_error;
+  msg+='\n\nDownloads: '+(d.downloads||0)+'. Next: run it from the chat with this endpoint:\n'+(d.url||'');
   alert(msg);
   await loadTab('plugins');
 }
