@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="QAC LAB">
+  <defs>
+    <linearGradient id="qacg" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38e6ff"/>
+      <stop offset=".55" stop-color="#7b5cff"/>
+      <stop offset="1" stop-color="#c05cff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#qacg)"/>
+  <g fill="none" stroke="#04060f" stroke-width="5" stroke-linecap="round" opacity=".9">
+    <ellipse cx="32" cy="32" rx="19.5" ry="8" transform="rotate(45 32 32)"/>
+    <ellipse cx="32" cy="32" rx="19.5" ry="8" transform="rotate(-45 32 32)"/>
+  </g>
+  <circle cx="32" cy="32" r="6.4" fill="#04060f"/>
+  <circle cx="32" cy="32" r="3.2" fill="#ffffff"/>
+</svg>

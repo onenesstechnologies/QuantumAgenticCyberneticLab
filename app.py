@@ -2,7 +2,7 @@
 """QACC Chatbox backend — Almo 0.1 edition."""
 from __future__ import annotations
 import json, os, time, secrets, threading, urllib.request
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, redirect
 from flask_cors import CORS
 
 from qacc.mcpclient import MCPClient, probe
@@ -1342,6 +1342,17 @@ _seed()
 # for ``/docs`` went to the static handler, found no ``static/docs`` file
 # and answered 404 -- the catch-all that would have served index.html never
 # ran.  A literal rule outranks the path converter, so ``/docs`` resolves.
+# Browsers ask for /favicon.ico whether or not the page names a better icon,
+# and a 404 there leaves the tab showing a blank page glyph.  The Lab's mark is
+# static/favicon.svg, so the legacy path points at it instead of failing.
+@app.route("/favicon.ico")
+def favicon_ico():
+    """Answer the legacy icon path with the Lab's own mark."""
+    mark=os.path.join(app.static_folder,"favicon.svg")
+    if os.path.exists(mark):
+        return redirect("/favicon.svg",code=302)
+    return ("",404)
+
 @app.route("/docs")
 def docs():
     """The documentation page, served as a real page and not a 404."""
